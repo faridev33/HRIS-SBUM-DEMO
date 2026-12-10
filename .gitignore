@@ -22,3 +22,6 @@ monitoring/data/loadtest-*.json
 
 # State sementara Supabase CLI (link proyek, versi CLI) — bukan bagian aplikasi.
 supabase/.temp/
+
+# Cache/state lokal Wrangler CLI.
+.wrangler/
