@@ -1,0 +1,24 @@
+node_modules/
+build/
+dist/
+coverage/
+.firebase/
+firebase-export-*/
+.DS_Store
+*.log
+.env*
+!.env.example
+# Secret penandatangan token sesi konsol (dibuat otomatis oleh server).
+.admin-session-secret
+.admin-accounts.json
+tmp/
+
+# Artefak runtime monitoring: dipublikasikan ke branch `monitoring-data`,
+# bukan di-commit ke main.
+monitoring/data/heartbeat.jsonl
+monitoring/data/metrics.prom
+monitoring/data/alert-state.json
+monitoring/data/loadtest-*.json
+
+# State sementara Supabase CLI (link proyek, versi CLI) — bukan bagian aplikasi.
+supabase/.temp/

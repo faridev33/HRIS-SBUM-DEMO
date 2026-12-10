@@ -1,0 +1,1475 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 0: Global Safety Net (Default-Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Phase 3: Hardened Global Primitives
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified() && request.auth.token.email == 'fikriramadhan998@gmail.com';
+    }
+
+    function isHrdClaim() {
+      return isBootstrapAdmin() ||
+        (isVerified() && request.auth.token.role == 'hrd');
+    }
+
+    // Used only on single-doc operations (get, create, update, delete) — NEVER inside allow list
+    function isAdmin() {
+      return isBootstrapAdmin() ||
+        (isVerified() &&
+          (!employeeExists(request.auth.uid) ||
+            get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.active == true) &&
+          (
+            isHrdClaim() ||
+            exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+            (employeeExists(request.auth.uid) &&
+              get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.role == 'hrd' &&
+              get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.division == 'HRD' &&
+              get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.active == true)
+          ));
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidNik(nik) {
+      return nik is string && nik.size() >= 3 && nik.size() <= 24 && nik.matches('^[A-Z0-9\\-]+$');
+    }
+
+    function isValidIsoDate(d) {
+      return d is string && d.size() == 10 && d.matches('^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$');
+    }
+
+    function isValidDivision(div) {
+      // Divisi standar atau divisi buatan HRD (maks. 32 karakter).
+      return div is string && div.size() >= 2 && div.size() <= 32;
+    }
+
+    function isValidShift(shift) {
+      // 5 shift bawaan atau kode shift buatan HRD (huruf besar/angka/underscore, 2-16 karakter,
+      // tanpa underscore di awal/akhir) — lihat buildShiftCode di src/utils/hrisLogic.ts.
+      return shift is string && shift.size() >= 2 && shift.size() <= 16 &&
+        shift.matches('^[A-Z0-9][A-Z0-9_]*[A-Z0-9]$');
+    }
+
+    function isValidApprovalStatus(st) {
+      return st is string && st.size() <= 16 &&
+        st in ['Menunggu', 'Disetujui', 'Ditolak'];
+    }
+
+    function employeeExists(uid) {
+      return exists(/databases/$(database)/documents/employees/$(uid));
+    }
+
+    // Karyawan nonaktif (active == false) tidak punya akses self-service: absen, pengajuan,
+    // tandatangan kontrak, dan ubah data sendiri semuanya ditolak. HRD tetap bisa membetulkan
+    // data karyawan nonaktif lewat jalur admin. get()/exists() hanya untuk single-doc ops
+    // (get/create/update/delete) — TIDAK PERNAH dipakai di dalam allow list.
+    function isActiveEmployee() {
+      return isVerified() &&
+        employeeExists(request.auth.uid) &&
+        get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.active == true;
+    }
+
+    function isValidSupervisorUid(value) {
+      return value is string && value.size() <= 128 &&
+        (value == '' || value.matches('^[a-zA-Z0-9_\\-]+$'));
+    }
+
+    // Atasan langsung wajib supervisor aktif pada divisi yang sama (atau kosong).
+    // get()/exists() hanya dipakai di create/update — bukan di allow list.
+    function isValidSupervisorAssignment(data) {
+      return data.get('supervisorUid', '') == '' ||
+        (
+          employeeExists(data.get('supervisorUid', '')) &&
+          get(/databases/$(database)/documents/employees/$(data.get('supervisorUid', ''))).data.active == true &&
+          get(/databases/$(database)/documents/employees/$(data.get('supervisorUid', ''))).data.role == 'supervisor' &&
+          get(/databases/$(database)/documents/employees/$(data.get('supervisorUid', ''))).data.division == data.division
+        );
+    }
+
+    // Supervisor divisi: role 'supervisor' pada dokumen kepegawaian sendiri.
+    // Hanya untuk single-doc ops (get/update) — TIDAK PERNAH dipakai di allow list.
+    function isSupervisor() {
+      return isVerified() &&
+        employeeExists(request.auth.uid) &&
+        get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.role == 'supervisor';
+    }
+
+    // Supervisor jadwal: supervisor aktif yang mengelola jadwal sendiri atau bawahan langsungnya.
+    // Hanya untuk single-doc ops (get/create/update/delete) — TIDAK PERNAH dipakai di allow list.
+    function isScheduleSupervisor(uid) {
+      return isActiveEmployee() &&
+        isSupervisor() &&
+        (
+          uid == request.auth.uid ||
+          (employeeExists(uid) &&
+            get(/databases/$(database)/documents/employees/$(uid)).data.get('supervisorUid', '') == request.auth.uid)
+        );
+    }
+
+    // Pengajuan yang dirutekan ke supervisor pemanggil (field supervisorUid pada pengajuan).
+    function routedToSupervisor(data) {
+      return isSupervisor() && data.get('supervisorUid', '') == request.auth.uid;
+    }
+    // Field data pribadi karyawan bersifat opsional (dokumen lama belum memilikinya);
+    // nilai '' berarti belum diisi dan tetap lolos validasi.
+    function isOptionalString(value, maxLength) {
+      return value is string && value.size() <= maxLength;
+    }
+
+    function isOptionalEnum(value, allowed) {
+      return value is string && value in allowed;
+    }
+
+    function isOptionalSixteenDigits(value) {
+      return value is string && (value.size() == 0 || (value.size() == 16 && value.matches('^[0-9]+$')));
+    }
+
+    function isOptionalNpwp(value) {
+      return value is string &&
+        (value.size() == 0 || ((value.size() == 15 || value.size() == 16) && value.matches('^[0-9]+$')));
+    }
+
+    function isValidEmployeeDocument(data) {
+      return data.keys().hasAll(['uid', 'kind', 'dataUrl', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'kind', 'dataUrl',
+          'validationStatus', 'validationNotes', 'validatedBy', 'validatedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.kind in ['ktp', 'kk'] &&
+        data.dataUrl is string &&
+        data.dataUrl.size() <= 700000 &&
+        (data.dataUrl.matches('^data:image/jpeg;base64,.*') ||
+          data.dataUrl.matches('^https://(drive\\.google\\.com|lh3\\.googleusercontent\\.com)/.*')) &&
+        isOptionalEnum(data.get('validationStatus', ''), ['', 'Menunggu', 'Valid', 'Ditolak']) &&
+        isOptionalString(data.get('validationNotes', ''), 300) &&
+        isOptionalString(data.get('validatedBy', ''), 100) &&
+        (data.get('validatedAt', '') is timestamp || isOptionalString(data.get('validatedAt', ''), 40)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Pillar 2: Entity Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
+        data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidEmployee(data) {
+      // Kolom wajib tidak butuh hasAll(): tiap kolom punya pemeriksaan tipe/format di bawah,
+      // dan akses ke kolom yang hilang langsung menggagalkan evaluasi (deny).
+      return data.keys().hasOnly([
+          'uid', 'nik', 'name', 'position', 'division', 'role', 'shiftCode',
+          'email', 'phone', 'address', 'joinDate', 'contractType', 'contractEnd',
+          'contractSigned', 'contractSignedAt', 'baseSalary', 'positionAllowance',
+          'mealTransportAllowance', 'leaveQuota', 'active', 'supervisorUid', 'photoUrl',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        isValidNik(data.nik) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+        data.position is string && data.position.size() >= 2 && data.position.size() <= 80 &&
+        isValidDivision(data.division) &&
+        data.role is string && data.role.size() <= 16 && data.role in ['hrd', 'supervisor', 'employee'] &&
+        (data.role != 'hrd' || data.division == 'HRD') &&
+        isValidSupervisorUid(data.get('supervisorUid', '')) &&
+        isValidShift(data.shiftCode) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
+        data.phone is string && data.phone.size() <= 30 &&
+        data.address is string && data.address.size() <= 240 &&
+        data.get('photoUrl', '') is string && data.get('photoUrl', '').size() <= 400000 &&
+        isValidIsoDate(data.joinDate) &&
+        data.contractType is string && data.contractType.size() <= 10 &&
+        data.contractType in ['PKWT', 'PKO', 'PKWTT'] &&
+        isValidIsoDate(data.contractEnd) &&
+        data.contractSigned is bool &&
+        data.contractSignedAt is string && data.contractSignedAt.size() <= 40 &&
+        data.baseSalary is number && data.baseSalary >= 0 && data.baseSalary <= 500000000 &&
+        data.positionAllowance is number && data.positionAllowance >= 0 && data.positionAllowance <= 200000000 &&
+        data.mealTransportAllowance is number && data.mealTransportAllowance >= 0 && data.mealTransportAllowance <= 100000000 &&
+        data.leaveQuota is number && data.leaveQuota >= 0 && data.leaveQuota <= 60 &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Data pribadi (PII) karyawan: /employeeProfiles/{employeeId}
+    // =========================================================================
+    // Sengaja dipisah dari /employees: dokumen /employees dibaca juga oleh supervisor
+    // untuk roster tim, dan anggaran evaluasi rule (1000 ekspresi per request) sudah
+    // penuh bila 17 kolom PII ikut divalidasi di dokumen kepegawaian.
+    function isValidEmployeeProfile(data) {
+      return data.keys().hasOnly([
+          'uid', 'updatedAt',
+          'ktpNumber', 'kkNumber', 'fullNameKtp', 'birthPlace', 'birthDate', 'ktpAddress',
+          'gender', 'motherName', 'workRegion', 'projectName', 'maritalStatus', 'childrenCount',
+          'bankName', 'bankAccountNumber', 'bankAccountName', 'emergencyContactName',
+          'emergencyContactPhone', 'lastEducation', 'ptkpStatus', 'npwpNumber'
+        ]) &&
+        isValidId(data.uid) &&
+        data.updatedAt is timestamp &&
+        isOptionalSixteenDigits(data.get('ktpNumber', '')) &&
+        isOptionalSixteenDigits(data.get('kkNumber', '')) &&
+        isOptionalString(data.get('fullNameKtp', ''), 100) &&
+        isOptionalString(data.get('birthPlace', ''), 80) &&
+        (data.get('birthDate', '') == '' || isValidIsoDate(data.get('birthDate', ''))) &&
+        isOptionalString(data.get('ktpAddress', ''), 240) &&
+        isOptionalEnum(data.get('gender', ''), ['', 'Laki-laki', 'Perempuan']) &&
+        isOptionalString(data.get('motherName', ''), 100) &&
+        isOptionalString(data.get('workRegion', ''), 80) &&
+        isOptionalString(data.get('projectName', ''), 100) &&
+        isOptionalEnum(data.get('maritalStatus', ''),
+          ['', 'Belum Menikah', 'Menikah', 'Cerai Hidup', 'Cerai Mati']) &&
+        data.get('childrenCount', 0) is int &&
+        data.get('childrenCount', 0) >= 0 && data.get('childrenCount', 0) <= 20 &&
+        isOptionalString(data.get('bankName', ''), 60) &&
+        data.get('bankAccountNumber', '') is string &&
+        data.get('bankAccountNumber', '').size() <= 30 &&
+        data.get('bankAccountNumber', '').matches('^[0-9]*$') &&
+        isOptionalString(data.get('bankAccountName', ''), 100) &&
+        isOptionalString(data.get('emergencyContactName', ''), 100) &&
+        data.get('emergencyContactPhone', '') is string &&
+        data.get('emergencyContactPhone', '').size() <= 30 &&
+        data.get('emergencyContactPhone', '').matches('^[0-9+\\- ]*$') &&
+        isOptionalEnum(data.get('lastEducation', ''), ['', 'SD', 'SMP', 'SMA/SMK', 'D3', 'S1', 'S2', 'S3']) &&
+        isOptionalEnum(data.get('ptkpStatus', ''),
+          ['', 'TK/0', 'TK/1', 'TK/2', 'TK/3', 'K/0', 'K/1', 'K/2', 'K/3']) &&
+        isOptionalNpwp(data.get('npwpNumber', ''));
+    }
+
+    function isValidEmployeeContract(data) {
+      return data.keys().hasAll([
+          'uid', 'contractNumber', 'introText', 'clauses', 'notes', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'contractNumber', 'introText', 'clauses', 'notes', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.contractNumber is string && data.contractNumber.size() >= 3 && data.contractNumber.size() <= 80 &&
+        data.introText is string && data.introText.size() >= 5 && data.introText.size() <= 600 &&
+        data.clauses is list && data.clauses.size() >= 1 && data.clauses.size() <= 15 &&
+        data.clauses[0] is string && data.clauses[0].size() >= 5 && data.clauses[0].size() <= 1000 &&
+        data.notes is string && data.notes.size() <= 500 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll([
+          'uid', 'nik', 'employeeName', 'division', 'date', 'shiftCode',
+          'clockInTime', 'clockInPhotoVerified', 'clockInLat', 'clockInLng',
+          'clockInAddress', 'clockInDistanceMeters', 'lateMinutes',
+          'clockOutTime', 'clockOutPhotoVerified', 'clockOutLat', 'clockOutLng',
+          'clockOutAddress', 'workMinutes', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'nik', 'employeeName', 'division', 'date', 'shiftCode',
+          'clockInTime', 'clockInPhotoVerified', 'clockInPhotoUrl', 'clockInLat', 'clockInLng',
+          'clockInAddress', 'clockInDistanceMeters', 'lateMinutes',
+          'clockOutTime', 'clockOutPhotoVerified', 'clockOutPhotoUrl', 'clockOutLat', 'clockOutLng',
+          'clockOutAddress', 'workMinutes', 'status', 'supervisorUid',
+          'adminValidationStatus', 'adminValidationNotes', 'validatedBy', 'validatedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        // Foto absensi ber-watermark (data URL JPEG hasil kompresi klien; kosong bila gagal).
+        // Batas ±60 KB per foto menjaga dokumen jauh di bawah limit 1 MiB Firestore.
+        data.get('clockInPhotoUrl', '') is string && data.get('clockInPhotoUrl', '').size() <= 60000 &&
+        data.get('clockOutPhotoUrl', '') is string && data.get('clockOutPhotoUrl', '').size() <= 60000 &&
+        isValidId(data.uid) &&
+        isValidNik(data.nik) &&
+        isValidSupervisorUid(data.get('supervisorUid', '')) &&
+        data.employeeName is string && data.employeeName.size() >= 2 && data.employeeName.size() <= 100 &&
+        isValidDivision(data.division) &&
+        isValidIsoDate(data.date) &&
+        isValidShift(data.shiftCode) &&
+        data.clockInTime is string && data.clockInTime.size() <= 12 &&
+        data.clockInPhotoVerified is bool &&
+        data.clockInLat is number && data.clockInLat >= -90 && data.clockInLat <= 90 &&
+        data.clockInLng is number && data.clockInLng >= -180 && data.clockInLng <= 180 &&
+        data.clockInAddress is string && data.clockInAddress.size() <= 200 &&
+        data.clockInDistanceMeters is number && data.clockInDistanceMeters >= 0 &&
+        data.lateMinutes is number && data.lateMinutes >= 0 && data.lateMinutes <= 1440 &&
+        data.clockOutTime is string && data.clockOutTime.size() <= 12 &&
+        data.clockOutPhotoVerified is bool &&
+        data.clockOutLat is number && data.clockOutLat >= -90 && data.clockOutLat <= 90 &&
+        data.clockOutLng is number && data.clockOutLng >= -180 && data.clockOutLng <= 180 &&
+        data.clockOutAddress is string && data.clockOutAddress.size() <= 200 &&
+        data.workMinutes is number && data.workMinutes >= 0 && data.workMinutes <= 1440 &&
+        data.status is string && data.status.size() <= 24 &&
+        data.status in ['Tepat Waktu', 'Terlambat', 'Selesai', 'Belum Pulang'] &&
+        isOptionalEnum(data.get('adminValidationStatus', ''), ['', 'Menunggu', 'Valid', 'Ditolak']) &&
+        isOptionalString(data.get('adminValidationNotes', ''), 300) &&
+        isOptionalString(data.get('validatedBy', ''), 100) &&
+        (data.get('validatedAt', '') is timestamp || isOptionalString(data.get('validatedAt', ''), 40)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLeave(data) {
+      return data.keys().hasAll([
+          'uid', 'nik', 'employeeName', 'division', 'type', 'startDate', 'endDate',
+          'days', 'reason', 'status', 'createdLabel', 'reviewedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'nik', 'employeeName', 'division', 'type', 'startDate', 'endDate',
+          'days', 'reason', 'status', 'createdLabel', 'reviewedBy', 'supervisorUid',
+          'attachmentUrl', 'backupUid', 'backupName', 'backupActivated',
+          'supervisorStatus', 'supervisorReviewedBy', 'supervisorReviewedAt',
+          'hrdStatus', 'hrdReviewedBy', 'hrdReviewedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        isValidNik(data.nik) &&
+        data.employeeName is string && data.employeeName.size() >= 2 && data.employeeName.size() <= 100 &&
+        isValidDivision(data.division) &&
+        isValidSupervisorUid(data.get('supervisorUid', '')) &&
+        data.type is string && data.type.size() <= 32 &&
+        data.type in ['Cuti Tahunan', 'Izin Sakit', 'Izin Khusus', 'Izin Pribadi'] &&
+        isValidIsoDate(data.startDate) &&
+        isValidIsoDate(data.endDate) &&
+        data.days is number && data.days >= 1 && data.days <= 60 &&
+        data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 500 &&
+        isValidApprovalStatus(data.status) &&
+        data.createdLabel is string && data.createdLabel.size() <= 40 &&
+        data.reviewedBy is string && data.reviewedBy.size() <= 100 &&
+        (!data.keys().hasAny(['attachmentUrl']) ||
+          (data.attachmentUrl is string && data.attachmentUrl.size() <= 200000 &&
+            (data.attachmentUrl == '' ||
+              data.attachmentUrl.matches('^data:image/jpeg;base64,.*') ||
+              data.attachmentUrl.matches('^https://(drive\\.google\\.com|lh3\\.googleusercontent\\.com)/.*')))) &&
+        (!data.keys().hasAny(['backupUid']) || data.backupUid == '' || isValidId(data.backupUid)) &&
+        isOptionalString(data.get('backupName', ''), 100) &&
+        (!data.keys().hasAny(['backupActivated']) || data.backupActivated is bool) &&
+        isOptionalEnum(data.get('supervisorStatus', ''), ['', 'Menunggu', 'Disetujui', 'Ditolak']) &&
+        isOptionalString(data.get('supervisorReviewedBy', ''), 100) &&
+        isOptionalString(data.get('supervisorReviewedAt', ''), 40) &&
+        isOptionalEnum(data.get('hrdStatus', ''), ['', 'Menunggu', 'Disetujui', 'Ditolak']) &&
+        isOptionalString(data.get('hrdReviewedBy', ''), 100) &&
+        isOptionalString(data.get('hrdReviewedAt', ''), 40) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOvertime(data) {
+      return data.keys().hasAll([
+          'uid', 'nik', 'employeeName', 'division', 'date', 'startTime', 'endTime',
+          'hours', 'estimatedPay', 'reason', 'status', 'createdLabel', 'reviewedBy',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'nik', 'employeeName', 'division', 'date', 'startTime', 'endTime',
+          'hours', 'estimatedPay', 'reason', 'status', 'createdLabel', 'reviewedBy',
+          'supervisorUid', 'supervisorStatus', 'supervisorReviewedBy', 'supervisorReviewedAt',
+          'hrdStatus', 'hrdReviewedBy', 'hrdReviewedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        isValidNik(data.nik) &&
+        data.employeeName is string && data.employeeName.size() >= 2 && data.employeeName.size() <= 100 &&
+        isValidDivision(data.division) &&
+        isValidSupervisorUid(data.get('supervisorUid', '')) &&
+        isValidIsoDate(data.date) &&
+        data.startTime is string && data.startTime.size() <= 8 &&
+        data.endTime is string && data.endTime.size() <= 8 &&
+        data.hours is number && data.hours > 0 && data.hours <= 24 &&
+        data.estimatedPay is number && data.estimatedPay >= 0 && data.estimatedPay <= 50000000 &&
+        data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 500 &&
+        isValidApprovalStatus(data.status) &&
+        data.createdLabel is string && data.createdLabel.size() <= 40 &&
+        data.reviewedBy is string && data.reviewedBy.size() <= 100 &&
+        isOptionalEnum(data.get('supervisorStatus', ''), ['', 'Menunggu', 'Disetujui', 'Ditolak']) &&
+        isOptionalString(data.get('supervisorReviewedBy', ''), 100) &&
+        isOptionalString(data.get('supervisorReviewedAt', ''), 40) &&
+        isOptionalEnum(data.get('hrdStatus', ''), ['', 'Menunggu', 'Disetujui', 'Ditolak']) &&
+        isOptionalString(data.get('hrdReviewedBy', ''), 100) &&
+        isOptionalString(data.get('hrdReviewedAt', ''), 40) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidShiftSwap(data) {
+      return data.keys().hasAll([
+          'uid', 'nik', 'employeeName', 'division', 'date', 'fromShift', 'toShift',
+          'reason', 'status', 'createdLabel', 'reviewedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'nik', 'employeeName', 'division', 'date', 'fromShift', 'toShift',
+          'reason', 'status', 'createdLabel', 'reviewedBy', 'supervisorUid',
+          'targetUid', 'targetEmployeeName', 'targetShiftCode',
+          'peerStatus', 'peerReviewedAt', 'supervisorStatus', 'hrdStatus',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        isValidNik(data.nik) &&
+        data.employeeName is string && data.employeeName.size() >= 2 && data.employeeName.size() <= 100 &&
+        isValidDivision(data.division) &&
+        isValidSupervisorUid(data.get('supervisorUid', '')) &&
+        isValidIsoDate(data.date) &&
+        isValidShift(data.fromShift) &&
+        isValidShift(data.toShift) &&
+        data.fromShift != data.toShift &&
+        data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 500 &&
+        isValidApprovalStatus(data.status) &&
+        data.createdLabel is string && data.createdLabel.size() <= 40 &&
+        data.reviewedBy is string && data.reviewedBy.size() <= 100 &&
+        (!data.keys().hasAny(['targetUid']) || data.targetUid == '' || isValidId(data.targetUid)) &&
+        isOptionalString(data.get('targetEmployeeName', ''), 100) &&
+        (!data.keys().hasAny(['targetShiftCode']) || data.targetShiftCode == '' || isValidShift(data.targetShiftCode)) &&
+        isOptionalEnum(data.get('peerStatus', ''), ['', 'Menunggu', 'Disetujui', 'Ditolak']) &&
+        isOptionalString(data.get('peerReviewedAt', ''), 40) &&
+        isOptionalEnum(data.get('supervisorStatus', ''), ['', 'Menunggu', 'Disetujui', 'Ditolak']) &&
+        isOptionalEnum(data.get('hrdStatus', ''), ['', 'Menunggu', 'Disetujui', 'Ditolak']) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidExitChecklistItem(item) {
+      return item is map &&
+        item.keys().hasOnly(['department', 'task', 'cleared']) &&
+        item.department is string && item.department.size() <= 40 &&
+        item.task is string && item.task.size() <= 200 &&
+        item.cleared is bool;
+    }
+
+    function isValidExitClearance(data) {
+      return data.keys().hasAll([
+          'uid', 'nik', 'employeeName', 'position', 'division', 'lastWorkingDate',
+          'reason', 'checklist', 'status', 'createdLabel', 'reviewedBy',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'nik', 'employeeName', 'position', 'division', 'lastWorkingDate',
+          'reason', 'checklist', 'status', 'createdLabel', 'reviewedBy', 'supervisorUid',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        isValidNik(data.nik) &&
+        data.employeeName is string && data.employeeName.size() >= 2 && data.employeeName.size() <= 100 &&
+        data.position is string && data.position.size() >= 2 && data.position.size() <= 80 &&
+        isValidDivision(data.division) &&
+        isValidSupervisorUid(data.get('supervisorUid', '')) &&
+        isValidIsoDate(data.lastWorkingDate) &&
+        data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 500 &&
+        // Pillar 5: Total Array Guarding (bounded list + first-element map shape check)
+        data.checklist is list && data.checklist.size() >= 1 && data.checklist.size() <= 10 &&
+        data.checklist[0] is map &&
+        data.checklist[0].keys().hasOnly(['department', 'task', 'cleared']) &&
+        data.checklist[0].department is string && data.checklist[0].department.size() <= 40 &&
+        data.checklist[0].task is string && data.checklist[0].task.size() <= 200 &&
+        data.checklist[0].cleared is bool &&
+        (data.checklist.size() < 2 || isValidExitChecklistItem(data.checklist[1])) &&
+        (data.checklist.size() < 3 || isValidExitChecklistItem(data.checklist[2])) &&
+        (data.checklist.size() < 4 || isValidExitChecklistItem(data.checklist[3])) &&
+        (data.checklist.size() < 5 || isValidExitChecklistItem(data.checklist[4])) &&
+        (data.checklist.size() < 6 || isValidExitChecklistItem(data.checklist[5])) &&
+        (data.checklist.size() < 7 || isValidExitChecklistItem(data.checklist[6])) &&
+        (data.checklist.size() < 8 || isValidExitChecklistItem(data.checklist[7])) &&
+        (data.checklist.size() < 9 || isValidExitChecklistItem(data.checklist[8])) &&
+        (data.checklist.size() < 10 || isValidExitChecklistItem(data.checklist[9])) &&
+        isValidApprovalStatus(data.status) &&
+        data.createdLabel is string && data.createdLabel.size() <= 40 &&
+        data.reviewedBy is string && data.reviewedBy.size() <= 100 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAttendanceLocationSetting(data) {
+      return data.keys().hasAll(['name', 'lat', 'lng', 'radiusMeters', 'enforceRadius', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'lat', 'lng', 'radiusMeters', 'enforceRadius', 'updatedBy', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 160 &&
+        data.lat is number && data.lat >= -90 && data.lat <= 90 &&
+        data.lng is number && data.lng >= -180 && data.lng <= 180 &&
+        data.radiusMeters is number && data.radiusMeters >= 10 && data.radiusMeters <= 1000 &&
+        data.enforceRadius is bool &&
+        isOptionalString(data.get('updatedBy', ''), 100) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidShiftSwapPolicySetting(data) {
+      return data.keys().hasAll(['disabledDivisions', 'updatedAt']) &&
+        data.keys().hasOnly(['disabledDivisions', 'updatedBy', 'updatedAt']) &&
+        data.disabledDivisions is list &&
+        data.disabledDivisions.size() <= 50 &&
+        (data.disabledDivisions.size() == 0 || isValidDivision(data.disabledDivisions[0])) &&
+        isOptionalString(data.get('updatedBy', ''), 100) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidShiftConfigSetting(data) {
+      return data.keys().hasAll([
+          'divisions', 'divisionShiftRules', 'customShiftTemplates', 'hiddenShiftCodes', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'divisions', 'divisionShiftRules', 'customShiftTemplates', 'hiddenShiftCodes', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.divisions is list && data.divisions.size() <= 50 &&
+        data.divisionShiftRules is list && data.divisionShiftRules.size() <= 50 &&
+        data.customShiftTemplates is list && data.customShiftTemplates.size() <= 50 &&
+        data.hiddenShiftCodes is list && data.hiddenShiftCodes.size() <= 20 &&
+        isOptionalString(data.get('updatedBy', ''), 100) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPayrollConfigSetting(data) {
+      return data.keys().hasAll(['payrollSettings', 'payslipComponents', 'userPayrollConfigs', 'updatedAt']) &&
+        data.keys().hasOnly(['payrollSettings', 'payslipComponents', 'userPayrollConfigs', 'updatedBy', 'updatedAt']) &&
+        data.payrollSettings is map &&
+        data.payslipComponents is list && data.payslipComponents.size() <= 200 &&
+        data.userPayrollConfigs is map &&
+        isOptionalString(data.get('updatedBy', ''), 100) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTodosDataSetting(data) {
+      return data.keys().hasAll(['todos', 'updatedAt']) &&
+        data.keys().hasOnly(['todos', 'updatedBy', 'updatedAt']) &&
+        data.todos is list && data.todos.size() <= 500 &&
+        isOptionalString(data.get('updatedBy', ''), 100) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isSafeTodoMediaUrl(val) {
+      return val is string && val.size() <= 750000 &&
+        (val == '' ||
+          val.matches('^https://(drive\\.google\\.com|lh3\\.googleusercontent\\.com)/.*') ||
+          val.matches('^data:(image/(jpeg|png|webp)|application/pdf|application/msword|application/vnd\\.openxmlformats-officedocument\\.|application/vnd\\.ms-|text/(plain|csv));base64,.*'));
+    }
+
+    function isValidTodoTask(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'description', 'assignedToUid', 'assignedToName', 'assignedToDivision',
+          'assignedByUid', 'assignedByName', 'assignedByRole', 'dueDate', 'reportTypeRequired',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'description', 'assignedToUid', 'assignedToName', 'assignedToDivision',
+          'supervisorUid', 'assignedByUid', 'assignedByName', 'assignedByRole', 'dueDate',
+          'reportTypeRequired', 'reportTypes', 'status', 'createdAt', 'createdAtServer', 'updatedAt',
+          'reportText', 'reportPhotoName', 'reportPhotoUrl', 'reportDocumentName', 'reportDocumentUrl',
+          'submittedAt', 'reviewNotes', 'reviewedBy', 'reviewedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.description is string && data.description.size() <= 1000 &&
+        isValidId(data.assignedToUid) &&
+        data.assignedToName is string && data.assignedToName.size() >= 2 && data.assignedToName.size() <= 100 &&
+        isValidDivision(data.assignedToDivision) &&
+        isValidSupervisorUid(data.get('supervisorUid', '')) &&
+        isValidId(data.assignedByUid) &&
+        data.assignedByName is string && data.assignedByName.size() >= 1 && data.assignedByName.size() <= 100 &&
+        data.assignedByRole in ['hrd', 'supervisor', 'employee'] &&
+        isValidIsoDate(data.dueDate) &&
+        data.reportTypeRequired in ['gambar', 'dokumen', 'pesan', 'semua'] &&
+        (!data.keys().hasAny(['reportTypes']) || (data.reportTypes is list && data.reportTypes.size() <= 4)) &&
+        data.status in ['Belum Dikerjakan', 'Sedang Dikerjakan', 'Menunggu Review', 'Selesai', 'Ditolak'] &&
+        data.createdAt is string && data.createdAt.size() <= 40 &&
+        (!data.keys().hasAny(['createdAtServer']) || data.createdAtServer is timestamp) &&
+        data.updatedAt is timestamp &&
+        isOptionalString(data.get('reportText', ''), 2000) &&
+        isOptionalString(data.get('reportPhotoName', ''), 180) &&
+        isSafeTodoMediaUrl(data.get('reportPhotoUrl', '')) &&
+        isOptionalString(data.get('reportDocumentName', ''), 180) &&
+        isSafeTodoMediaUrl(data.get('reportDocumentUrl', '')) &&
+        isOptionalString(data.get('submittedAt', ''), 40) &&
+        isOptionalString(data.get('reviewNotes', ''), 1000) &&
+        isOptionalString(data.get('reviewedBy', ''), 120) &&
+        isOptionalString(data.get('reviewedAt', ''), 40);
+    }
+
+    function isValidPayrollAdminSetting(data) {
+      return data.keys().hasAll(['payrollSettings', 'payslipComponents', 'updatedAt']) &&
+        data.keys().hasOnly(['payrollSettings', 'payslipComponents', 'updatedBy', 'updatedAt']) &&
+        data.payrollSettings is map &&
+        data.payslipComponents is list && data.payslipComponents.size() <= 200 &&
+        isOptionalString(data.get('updatedBy', ''), 100) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPayrollPublicSetting(data) {
+      return isValidPayrollAdminSetting(data) &&
+        !data.payrollSettings.keys().hasAny(['invoiceSettings']);
+    }
+
+    function isValidUserPayrollConfig(data) {
+      return data.keys().hasAll(['uid', 'workDaysTarget', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'workDaysTarget', 'bpjsKesehatanRate', 'bpjsKetenagakerjaanRate',
+          'lateDeductionPerMinute', 'overtimeRateMode', 'overtimeHourlyMultiplier',
+          'overtimeSessionRate', 'poNumber', 'bosAddition', 'bosDeduction', 'bosNote',
+          'resignDate', 'payoutStatus', 'bpjsEnrollmentStatus', 'bpjsCustomBase',
+          'bpjsBpuAmount', 'employerBpjsKesRate', 'employerBpjsTkRate',
+          'employeeComponents', 'updatedBy', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.workDaysTarget is number && data.workDaysTarget >= 0 && data.workDaysTarget <= 31 &&
+        (!data.keys().hasAny(['employeeComponents']) ||
+          (data.employeeComponents is list && data.employeeComponents.size() <= 100)) &&
+        isOptionalString(data.get('updatedBy', ''), 100) &&
+        data.updatedAt is timestamp;
+    }
+
+    function attendanceDocId(uid, isoDate) {
+      return 'att_' + uid + '_' + isoDate[0:4] + isoDate[5:7] + isoDate[8:10];
+    }
+
+    function legacyAttendanceDocId(uid, isoDate) {
+      return 'att_' + uid[0:12] + '_' + isoDate[0:4] + isoDate[5:7] + isoDate[8:10];
+    }
+
+    function isValidAttendanceDocId(attendanceId, uid, isoDate) {
+      return isValidIsoDate(isoDate) && (
+        attendanceId == attendanceDocId(uid, isoDate) ||
+        (uid.size() >= 12 && attendanceId == legacyAttendanceDocId(uid, isoDate))
+      );
+    }
+
+    function scheduleDocId(uid, isoDate) {
+      return 'sch_' + uid + '_' + isoDate[0:4] + isoDate[5:7] + isoDate[8:10];
+    }
+
+    function legacyScheduleDocId(uid, isoDate) {
+      return 'sch_' + uid[0:12] + '_' + isoDate[0:4] + isoDate[5:7] + isoDate[8:10];
+    }
+
+    function hasScheduleForDate(uid, isoDate) {
+      return isValidIsoDate(isoDate) && (
+        exists(/databases/$(database)/documents/schedules/$(scheduleDocId(uid, isoDate))) ||
+        (uid.size() >= 12 &&
+          exists(/databases/$(database)/documents/schedules/$(legacyScheduleDocId(uid, isoDate))))
+      );
+    }
+
+    function isValidSchedule(data) {
+      return data.keys().hasAll([
+          'uid', 'nik', 'date', 'shiftCode', 'location', 'notes',
+          'patrolCompleted', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'nik', 'date', 'shiftCode', 'location', 'notes',
+          'patrolCompleted', 'supervisorUid', 'createdAt', 'updatedAt',
+          // Penugasan jaga: penanda staf cadangan + staf yang digantikan (opsional).
+          'isBackup', 'replacedUid', 'replacedName'
+        ]) &&
+        (!data.keys().hasAny(['isBackup']) || data.isBackup is bool) &&
+        (!data.keys().hasAny(['replacedUid']) || isValidId(data.replacedUid)) &&
+        (!data.keys().hasAny(['replacedName']) ||
+          (data.replacedName is string && data.replacedName.size() <= 100)) &&
+        isValidId(data.uid) &&
+        isValidNik(data.nik) &&
+        isValidSupervisorUid(data.get('supervisorUid', '')) &&
+        isValidIsoDate(data.date) &&
+        isValidShift(data.shiftCode) &&
+        data.location is string && data.location.size() >= 2 && data.location.size() <= 160 &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.patrolCompleted is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection 1: /admins/{adminId}
+    // =========================================================================
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isHrdClaim();
+      allow create: if isVerified() &&
+        isValidId(adminId) &&
+        isValidAdminRecord(incoming()) &&
+        incoming().uid == adminId &&
+        incoming().createdAt == request.time &&
+        isAdmin();
+      allow update: if false;
+      allow delete: if isValidId(adminId) &&
+        (isBootstrapAdmin() ||
+          (isAdmin() &&
+            adminId != request.auth.uid &&
+            existing().email != 'fikriramadhan998@gmail.com'));
+    }
+
+    // =========================================================================
+    // Collection 2: /employees/{employeeId} (kepegawaian; PII dipisah ke /employeeProfiles)
+    // =========================================================================
+    match /employees/{employeeId} {
+      allow get: if isValidId(employeeId) && (isOwner(employeeId) || isAdmin());
+      allow list: if isVerified() &&
+        (resource.data.uid == request.auth.uid ||
+          resource.data.supervisorUid == request.auth.uid ||
+          isHrdClaim());
+
+      // Hanya Admin HRD (atau Bootstrap Admin untuk profil awal HRD-nya sendiri)
+      // yang boleh membuat dokumen karyawan — self-onboarding user umum tidak diizinkan.
+      allow create: if isVerified() &&
+        isAdmin() &&
+        isValidId(employeeId) &&
+        isValidEmployee(incoming()) &&
+        isValidSupervisorAssignment(incoming()) &&
+        incoming().uid == employeeId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerified() &&
+        isValidId(employeeId) &&
+        isValidEmployee(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().nik == existing().nik &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1: HRD Admin full management (except immutable uid/nik/createdAt)
+          (
+            isAdmin() &&
+            isValidSupervisorAssignment(incoming()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'position', 'division', 'role', 'shiftCode', 'email', 'phone',
+              'address', 'joinDate', 'contractType', 'contractEnd', 'contractSigned', 'contractSignedAt',
+              'baseSalary', 'positionAllowance', 'mealTransportAllowance',
+              'leaveQuota', 'active', 'supervisorUid', 'photoUrl', 'updatedAt'
+            ])
+          ) ||
+          // Tier 2a: Employee updating own contact details
+          (
+            isActiveEmployee() &&
+            isOwner(employeeId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'address', 'photoUrl', 'updatedAt'])
+          ) ||
+          // Tier 2b: Employee digitally signing own PKO/PKWT contract (one-way terminal lock)
+          (
+            isActiveEmployee() &&
+            isOwner(employeeId) &&
+            existing().contractSigned == false &&
+            incoming().contractSigned == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['contractSigned', 'contractSignedAt', 'updatedAt'])
+          ) ||
+          // Tier 3: Supervisor memotong kuota cuti bawahan yang disetujui (hanya penurunan kuota)
+          (
+            isActiveEmployee() &&
+            isSupervisor() &&
+            existing().get('supervisorUid', '') == request.auth.uid &&
+            incoming().leaveQuota <= existing().leaveQuota &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['leaveQuota', 'updatedAt'])
+          ) ||
+          // Tier 4: Supervisor mengubah shift bawahan hasil tukar shift yang disetujui
+          (
+            isActiveEmployee() &&
+            isSupervisor() &&
+            existing().get('supervisorUid', '') == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['shiftCode', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(employeeId) &&
+        isAdmin() &&
+        employeeId != request.auth.uid &&
+        existing().email != 'fikriramadhan998@gmail.com';
+    }
+
+    // =========================================================================
+    // Collection 2a: /employeeProfiles/{employeeId}
+    // Data pribadi (KTP/KK, bank, kontak darurat) — HANYA Admin HRD yang menulis,
+    // hanya HRD dan karyawan pemilik yang membaca. Dipisah dari /employees agar
+    // dokumen kepegawaian (dibaca supervisor untuk roster) bebas PII.
+    // =========================================================================
+    match /employeeProfiles/{employeeId} {
+      allow get: if isValidId(employeeId) && (isOwner(employeeId) || isAdmin());
+      allow list: if isVerified() && (resource.data.uid == request.auth.uid || isHrdClaim());
+
+      allow create: if isVerified() &&
+        isValidId(employeeId) &&
+        employeeExists(employeeId) &&
+        isValidEmployeeProfile(incoming()) &&
+        incoming().uid == employeeId &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || isActiveEmployee()) &&
+        (isAdmin() || isOwner(employeeId));
+
+      allow update: if isVerified() &&
+        isValidId(employeeId) &&
+        employeeExists(employeeId) &&
+        isValidEmployeeProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || isActiveEmployee()) &&
+        (isAdmin() || isOwner(employeeId));
+      // Profil PII tidak dihapus terpisah: ikut hilang bersama dokumen karyawan (admin SDK).
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // Collection 2b: /employeeDocuments/{documentId}
+    // Scan KTP/KK karyawan (satu gambar per dokumen, id = "{uid}_{ktp|kk}").
+    // Disimpan sebagai data URL JPEG karena project Spark tanpa Cloud Storage.
+    // =========================================================================
+    match /employeeDocuments/{documentId} {
+      allow get: if isValidId(documentId) &&
+        (isOwner(existing().uid) || isAdmin());
+      allow list: if isVerified() &&
+        (resource.data.uid == request.auth.uid || isHrdClaim());
+
+      allow create, update: if isVerified() &&
+        isValidId(documentId) &&
+        isValidEmployeeDocument(incoming()) &&
+        employeeExists(incoming().uid) &&
+        documentId == incoming().uid + '_' + incoming().kind &&
+        incoming().updatedAt == request.time &&
+        (
+          // Unggah ulang menimpa gambar lama tanpa riwayat versi.
+          incoming().createdAt == request.time ||
+          incoming().createdAt == existing().createdAt
+        ) &&
+        (
+          isAdmin() ||
+          (isActiveEmployee() &&
+            isOwner(incoming().uid) &&
+            incoming().get('validationStatus', 'Menunggu') == 'Menunggu' &&
+            incoming().get('validationNotes', '') == '' &&
+            incoming().get('validatedBy', '') == '' &&
+            incoming().get('validatedAt', '') == '')
+        );
+
+      allow delete: if isValidId(documentId) &&
+        (isAdmin() || isActiveEmployee()) &&
+        (isAdmin() || isOwner(existing().uid));
+    }
+
+    // =========================================================================
+    // Collection 2c: /employeeContracts/{employeeId}
+    // Isi perjanjian kerja PKO/PKWT/PKWTT per karyawan (nomor surat, pembuka, pasal).
+    // =========================================================================
+    match /employeeContracts/{employeeId} {
+      allow get: if isValidId(employeeId) && (isOwner(employeeId) || isAdmin());
+      allow list: if isVerified() &&
+        (resource.data.uid == request.auth.uid || isHrdClaim());
+
+      allow create, update: if isVerified() &&
+        isAdmin() &&
+        isValidId(employeeId) &&
+        employeeExists(employeeId) &&
+        isValidEmployeeContract(incoming()) &&
+        incoming().uid == employeeId &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(employeeId) && isAdmin();
+    }
+
+    // =========================================================================
+    // Collection 3: /attendance/{attendanceId}
+    // =========================================================================
+    match /attendance/{attendanceId} {
+      allow get: if isValidId(attendanceId) &&
+        (isOwner(existing().uid) || isAdmin() || routedToSupervisor(existing()));
+      allow list: if isVerified() &&
+        (resource.data.uid == request.auth.uid ||
+          resource.data.supervisorUid == request.auth.uid ||
+          isHrdClaim());
+
+      allow create: if isVerified() &&
+        isValidId(attendanceId) &&
+        isValidAttendance(incoming()) &&
+        isValidAttendanceDocId(attendanceId, incoming().uid, incoming().date) &&
+        hasScheduleForDate(incoming().uid, incoming().date) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().clockOutTime == '' &&
+        incoming().clockOutPhotoVerified == false &&
+        incoming().workMinutes == 0 &&
+        incoming().status in ['Tepat Waktu', 'Terlambat'] &&
+        (
+          // Employee: supervisorUid & identitas dipaku ke profil kepegawaiannya sendiri; validasi admin terkunci.
+          (incoming().uid == request.auth.uid && isActiveEmployee() &&
+            incoming().get('adminValidationStatus', 'Menunggu') in ['', 'Menunggu'] &&
+            incoming().get('adminValidationNotes', '') == '' &&
+            incoming().get('validatedBy', '') == '' &&
+            incoming().get('validatedAt', '') == '' &&
+            incoming().employeeName == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.name &&
+            incoming().nik == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.nik &&
+            incoming().division == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.division &&
+            incoming().get('supervisorUid', '') == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.get('supervisorUid', '')) ||
+          // Supervisor: membantu absen masuk bawahan langsungnya.
+          (isActiveEmployee() &&
+            isSupervisor() &&
+            incoming().uid != request.auth.uid &&
+            incoming().get('adminValidationStatus', 'Menunggu') in ['', 'Menunggu'] &&
+            incoming().get('adminValidationNotes', '') == '' &&
+            incoming().get('validatedBy', '') == '' &&
+            incoming().get('validatedAt', '') == '' &&
+            incoming().get('supervisorUid', '') == request.auth.uid &&
+            employeeExists(incoming().uid) &&
+            incoming().employeeName == get(/databases/$(database)/documents/employees/$(incoming().uid)).data.name &&
+            incoming().nik == get(/databases/$(database)/documents/employees/$(incoming().uid)).data.nik &&
+            incoming().division == get(/databases/$(database)/documents/employees/$(incoming().uid)).data.division &&
+            get(/databases/$(database)/documents/employees/$(incoming().uid)).data.get('supervisorUid', '') == request.auth.uid) ||
+          (isAdmin() && employeeExists(incoming().uid))
+        );
+
+      allow update: if isVerified() &&
+        isValidId(attendanceId) &&
+        isValidAttendance(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().nik == existing().nik &&
+        incoming().date == existing().date &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1: Admin correction
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'clockOutTime', 'clockOutPhotoVerified', 'clockOutLat', 'clockOutLng',
+              'clockOutAddress', 'clockInPhotoUrl', 'clockOutPhotoUrl',
+              'workMinutes', 'lateMinutes', 'status',
+              'adminValidationStatus', 'adminValidationNotes', 'validatedBy', 'validatedAt',
+              'updatedAt'
+            ])
+          ) ||
+          // Tier 2: Employee Clock-Out (Terminal lock: only allowed if clockOutTime == '')
+          (
+            isActiveEmployee() &&
+            isOwner(existing().uid) &&
+            existing().clockOutTime == '' &&
+            incoming().clockOutTime != '' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'clockOutTime', 'clockOutPhotoVerified', 'clockOutPhotoUrl', 'clockOutLat', 'clockOutLng',
+              'clockOutAddress', 'workMinutes', 'status', 'updatedAt'
+            ])
+          ) ||
+          // Tier 3: Supervisor Clock-Out assist for subordinate (Terminal lock: only if clockOutTime == '')
+          (
+            isActiveEmployee() &&
+            routedToSupervisor(existing()) &&
+            existing().uid != request.auth.uid &&
+            existing().clockOutTime == '' &&
+            incoming().clockOutTime != '' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'clockOutTime', 'clockOutPhotoVerified', 'clockOutPhotoUrl', 'clockOutLat', 'clockOutLng',
+              'clockOutAddress', 'workMinutes', 'status', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(attendanceId) && isAdmin();
+    }
+
+    // =========================================================================
+    // Collection 4: /leaves/{leaveId}
+    // =========================================================================
+    match /leaves/{leaveId} {
+      allow get: if isValidId(leaveId) &&
+        (isOwner(existing().uid) || isAdmin() || routedToSupervisor(existing()));
+      allow list: if isVerified() &&
+        (resource.data.uid == request.auth.uid ||
+          resource.data.supervisorUid == request.auth.uid ||
+          isHrdClaim());
+
+      allow create: if isVerified() &&
+        isValidId(leaveId) &&
+        isValidLeave(incoming()) &&
+        isValidSupervisorAssignment(incoming()) &&
+        incoming().status == 'Menunggu' &&
+        incoming().reviewedBy == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (incoming().uid == request.auth.uid && isActiveEmployee() &&
+            incoming().division == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.division &&
+            incoming().get('supervisorUid', '') == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.get('supervisorUid', '') &&
+            incoming().employeeName == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.name &&
+            incoming().nik == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.nik &&
+            incoming().get('supervisorStatus', '') in ['', 'Menunggu'] &&
+            incoming().get('supervisorReviewedBy', '') == '' &&
+            incoming().get('supervisorReviewedAt', '') == '' &&
+            incoming().get('hrdStatus', '') in ['', 'Menunggu'] &&
+            incoming().get('hrdReviewedBy', '') == '' &&
+            incoming().get('hrdReviewedAt', '') == '') ||
+          (isAdmin() && employeeExists(incoming().uid))
+        );
+
+      allow update: if isVerified() &&
+        isValidId(leaveId) &&
+        isValidLeave(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().nik == existing().nik &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1: HRD Admin review (semua divisi)
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewedBy', 'hrdStatus', 'hrdReviewedBy', 'hrdReviewedAt',
+              'backupUid', 'backupName', 'backupActivated', 'updatedAt'
+            ])
+          ) ||
+          // Tier 2: Supervisor review pengajuan bawahan yang dirutekan ke dirinya
+          // (terminal lock status 'Menunggu' + larangan self-approval)
+          (
+            isActiveEmployee() &&
+            routedToSupervisor(existing()) &&
+            existing().status == 'Menunggu' &&
+            existing().uid != request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewedBy', 'supervisorStatus', 'supervisorReviewedBy', 'supervisorReviewedAt',
+              'backupUid', 'backupName', 'backupActivated', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(leaveId) && isAdmin();
+    }
+
+    // =========================================================================
+    // Collection 5: /overtimes/{overtimeId}
+    // =========================================================================
+    match /overtimes/{overtimeId} {
+      allow get: if isValidId(overtimeId) &&
+        (isOwner(existing().uid) || isAdmin() || routedToSupervisor(existing()));
+      allow list: if isVerified() &&
+        (resource.data.uid == request.auth.uid ||
+          resource.data.supervisorUid == request.auth.uid ||
+          isHrdClaim());
+
+      allow create: if isVerified() &&
+        isValidId(overtimeId) &&
+        isValidOvertime(incoming()) &&
+        isValidSupervisorAssignment(incoming()) &&
+        incoming().status == 'Menunggu' &&
+        incoming().reviewedBy == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (incoming().uid == request.auth.uid && isActiveEmployee() &&
+            incoming().division == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.division &&
+            incoming().get('supervisorUid', '') == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.get('supervisorUid', '') &&
+            incoming().employeeName == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.name &&
+            incoming().nik == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.nik &&
+            incoming().get('supervisorStatus', '') in ['', 'Menunggu'] &&
+            incoming().get('supervisorReviewedBy', '') == '' &&
+            incoming().get('supervisorReviewedAt', '') == '' &&
+            incoming().get('hrdStatus', '') in ['', 'Menunggu'] &&
+            incoming().get('hrdReviewedBy', '') == '' &&
+            incoming().get('hrdReviewedAt', '') == '') ||
+          (isAdmin() && employeeExists(incoming().uid))
+        );
+
+      allow update: if isVerified() &&
+        isValidId(overtimeId) &&
+        isValidOvertime(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().nik == existing().nik &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1: HRD Admin review (lembur dengan supervisorUid wajib disetujui atasan dulu)
+          (
+            isAdmin() &&
+            (!existing().keys().hasAny(['supervisorUid']) ||
+              existing().supervisorUid == '' ||
+              existing().get('supervisorStatus', '') == 'Disetujui' ||
+              incoming().status == 'Ditolak') &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewedBy', 'hrdStatus', 'hrdReviewedBy', 'hrdReviewedAt', 'updatedAt'
+            ])
+          ) ||
+          // Tier 2: Supervisor review pengajuan bawahan yang dirutekan ke dirinya
+          (
+            isActiveEmployee() &&
+            routedToSupervisor(existing()) &&
+            existing().status == 'Menunggu' &&
+            existing().uid != request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewedBy', 'supervisorStatus', 'supervisorReviewedBy', 'supervisorReviewedAt', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(overtimeId) && isAdmin();
+    }
+
+    // =========================================================================
+    // Collection 6: /shiftSwaps/{swapId}
+    // =========================================================================
+    match /shiftSwaps/{swapId} {
+      allow get: if isValidId(swapId) &&
+        (isOwner(existing().uid) || isOwner(existing().get('targetUid', '')) || isAdmin() || routedToSupervisor(existing()));
+      allow list: if isVerified() &&
+        (resource.data.uid == request.auth.uid ||
+          resource.data.targetUid == request.auth.uid ||
+          resource.data.supervisorUid == request.auth.uid ||
+          isHrdClaim());
+      allow create: if isVerified() &&
+        isValidId(swapId) &&
+        isValidShiftSwap(incoming()) &&
+        isValidSupervisorAssignment(incoming()) &&
+        incoming().status == 'Menunggu' &&
+        incoming().reviewedBy == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().get('targetUid', '') != incoming().uid &&
+        (
+          (incoming().uid == request.auth.uid && isActiveEmployee() &&
+            incoming().division == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.division &&
+            incoming().get('supervisorUid', '') == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.get('supervisorUid', '') &&
+            incoming().employeeName == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.name &&
+            incoming().nik == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.nik &&
+            (incoming().get('targetUid', '') == '' || incoming().get('peerStatus', '') == 'Menunggu') &&
+            incoming().get('peerReviewedAt', '') == '' &&
+            incoming().get('supervisorStatus', '') in ['', 'Menunggu'] &&
+            incoming().get('hrdStatus', '') in ['', 'Menunggu']) ||
+          (isAdmin() && employeeExists(incoming().uid))
+        );
+
+      allow update: if isVerified() &&
+        isValidId(swapId) &&
+        isValidShiftSwap(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().nik == existing().nik &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1: HRD Admin review (semua divisi)
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewedBy', 'hrdStatus', 'peerStatus', 'peerReviewedAt', 'updatedAt'
+            ])
+          ) ||
+          // Tier 2: Supervisor review pengajuan bawahan yang dirutekan ke dirinya
+          (
+            isActiveEmployee() &&
+            routedToSupervisor(existing()) &&
+            existing().status == 'Menunggu' &&
+            existing().uid != request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewedBy', 'supervisorStatus', 'updatedAt'
+            ])
+          ) ||
+          // Tier 3: Rekan kerja (targetUid) menyetujui/menolak tahap 1 tukar shift
+          (
+            isActiveEmployee() &&
+            existing().get('targetUid', '') == request.auth.uid &&
+            existing().uid != request.auth.uid &&
+            existing().status == 'Menunggu' &&
+            existing().get('peerStatus', '') == 'Menunggu' &&
+            incoming().get('peerStatus', '') in ['Disetujui', 'Ditolak'] &&
+            (
+              (incoming().get('peerStatus', '') == 'Disetujui' && incoming().status == 'Menunggu') ||
+              (incoming().get('peerStatus', '') == 'Ditolak' && incoming().status == 'Ditolak')
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'peerStatus', 'peerReviewedAt', 'status', 'reviewedBy', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(swapId) && isAdmin();
+    }
+
+    // =========================================================================
+    // Collection 7: /exitClearances/{exitId}
+    // =========================================================================
+    match /exitClearances/{exitId} {
+      allow get: if isValidId(exitId) &&
+        (isOwner(existing().uid) || isAdmin() || routedToSupervisor(existing()));
+      allow list: if isVerified() &&
+        (resource.data.uid == request.auth.uid ||
+          resource.data.supervisorUid == request.auth.uid ||
+          isHrdClaim());
+
+      allow create: if isVerified() &&
+        isValidId(exitId) &&
+        isValidExitClearance(incoming()) &&
+        isValidSupervisorAssignment(incoming()) &&
+        incoming().status == 'Menunggu' &&
+        incoming().reviewedBy == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (incoming().uid == request.auth.uid && isActiveEmployee() &&
+            incoming().division == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.division &&
+            incoming().get('supervisorUid', '') == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.get('supervisorUid', '') &&
+            incoming().employeeName == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.name &&
+            incoming().nik == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.nik) ||
+          (isAdmin() && employeeExists(incoming().uid))
+        );
+
+      allow update: if isVerified() &&
+        isValidId(exitId) &&
+        isValidExitClearance(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().nik == existing().nik &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1: HRD Admin review & checklist finalization
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'checklist', 'updatedAt'])
+          ) ||
+          // Tier 2: Supervisor finalisasi exit clear bawahan yang dirutekan ke dirinya
+          (
+            isActiveEmployee() &&
+            routedToSupervisor(existing()) &&
+            existing().status == 'Menunggu' &&
+            existing().uid != request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'checklist', 'updatedAt'])
+          ) ||
+          // Tier 3: Employee updating own checklist ONLY while status is still 'Menunggu' (Terminal Lock)
+          (
+            isActiveEmployee() &&
+            isOwner(existing().uid) &&
+            existing().status == 'Menunggu' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['checklist', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(exitId) && isAdmin();
+    }
+
+    // =========================================================================
+    // Collection 8: /schedules/{scheduleId}
+    // =========================================================================
+    match /schedules/{scheduleId} {
+      allow get: if isValidId(scheduleId) &&
+        (
+          (resource == null && isVerified() &&
+            (isAdmin() || isSupervisor() || scheduleId.matches('^sch_' + request.auth.uid + '_[0-9]{8}$'))) ||
+          (resource != null &&
+            (isOwner(existing().uid) || isAdmin() || isScheduleSupervisor(existing().uid)))
+        );
+      allow list: if isVerified() &&
+        (resource.data.uid == request.auth.uid ||
+          resource.data.supervisorUid == request.auth.uid ||
+          isHrdClaim());
+
+      allow create: if isVerified() &&
+        isValidId(scheduleId) &&
+        isValidSchedule(incoming()) &&
+        employeeExists(incoming().uid) &&
+        incoming().get('supervisorUid', '') == get(/databases/$(database)/documents/employees/$(incoming().uid)).data.get('supervisorUid', '') &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          isScheduleSupervisor(incoming().uid)
+        );
+
+      allow update: if isVerified() &&
+        isValidId(scheduleId) &&
+        isValidSchedule(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().nik == existing().nik &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1: HRD Admin full schedule update
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'date', 'shiftCode', 'location', 'notes', 'patrolCompleted', 'supervisorUid',
+              'updatedAt', 'isBackup', 'replacedUid', 'replacedName'
+            ])
+          ) ||
+          // Tier 2: Supervisor updating own or subordinate schedule (roster / backup promotion)
+          (
+            isScheduleSupervisor(existing().uid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'date', 'shiftCode', 'location', 'notes', 'patrolCompleted', 'supervisorUid',
+              'updatedAt', 'isBackup', 'replacedUid', 'replacedName'
+            ])
+          ) ||
+          // Tier 3: Employee toggling task completion on own schedule
+          (
+            isActiveEmployee() &&
+            isOwner(existing().uid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['patrolCompleted', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(scheduleId) && (isAdmin() || isScheduleSupervisor(existing().uid));
+    }
+
+    // =========================================================================
+    // Collection 9: /appSettings/{settingId} (pengaturan lokasi presensi & kebijakan tukar shift)
+    // =========================================================================
+    match /appSettings/{settingId} {
+      allow get: if isAdmin() ||
+        (isVerified() && settingId in ['attendance_location', 'shift_swap_policy', 'shift_config']);
+      allow list: if isHrdClaim() ||
+        (isVerified() && resource.id in ['attendance_location', 'shift_swap_policy', 'shift_config']);
+      allow create, update: if (
+          isAdmin() &&
+          settingId == 'attendance_location' &&
+          isValidAttendanceLocationSetting(incoming()) &&
+          incoming().updatedAt == request.time
+        ) || (
+          isAdmin() &&
+          settingId == 'shift_swap_policy' &&
+          isValidShiftSwapPolicySetting(incoming()) &&
+          incoming().updatedAt == request.time
+        ) || (
+          (isAdmin() ||
+            (isActiveEmployee() &&
+              isSupervisor() &&
+              resource != null &&
+              incoming().divisions == existing().divisions &&
+              incoming().customShiftTemplates == existing().customShiftTemplates &&
+              incoming().hiddenShiftCodes == existing().hiddenShiftCodes)) &&
+          settingId == 'shift_config' &&
+          isValidShiftConfigSetting(incoming()) &&
+          incoming().updatedAt == request.time
+        ) || (
+          isAdmin() &&
+          settingId == 'payroll_config' &&
+          isValidPayrollConfigSetting(incoming()) &&
+          incoming().updatedAt == request.time
+        ) || (
+          isAdmin() &&
+          settingId == 'todos_data' &&
+          isValidTodosDataSetting(incoming()) &&
+          incoming().updatedAt == request.time
+        );
+      allow delete: if isAdmin() &&
+        (settingId == 'attendance_location' ||
+          settingId == 'shift_swap_policy' ||
+          settingId == 'shift_config' ||
+          settingId == 'payroll_config' ||
+          settingId == 'todos_data');
+    }
+
+    // =========================================================================
+    // Collection 10: /todos/{todoId}
+    // =========================================================================
+    match /todos/{todoId} {
+      allow get: if isValidId(todoId) &&
+        (isOwner(existing().assignedToUid) ||
+          isOwner(existing().assignedByUid) ||
+          isAdmin() ||
+          isScheduleSupervisor(existing().assignedToUid));
+      allow list: if isVerified() &&
+        (resource.data.assignedToUid == request.auth.uid ||
+          resource.data.assignedByUid == request.auth.uid ||
+          resource.data.supervisorUid == request.auth.uid ||
+          isHrdClaim());
+
+      allow create: if isVerified() &&
+        isValidId(todoId) &&
+        isValidTodoTask(incoming()) &&
+        incoming().id == todoId &&
+        incoming().assignedByUid == request.auth.uid &&
+        incoming().status == 'Belum Dikerjakan' &&
+        incoming().updatedAt == request.time &&
+        (!incoming().keys().hasAny(['createdAtServer']) || incoming().createdAtServer == request.time) &&
+        employeeExists(incoming().assignedToUid) &&
+        (
+          isAdmin() ||
+          (isActiveEmployee() && isSupervisor() && isScheduleSupervisor(incoming().assignedToUid))
+        );
+
+      allow update: if isVerified() &&
+        isValidId(todoId) &&
+        isValidTodoTask(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().assignedToUid == existing().assignedToUid &&
+        incoming().assignedByUid == existing().assignedByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1: HRD Admin atau Supervisor review / ubah tugas bawahan
+          (
+            (isAdmin() ||
+              (isActiveEmployee() && isSupervisor() &&
+                (existing().assignedByUid == request.auth.uid || isScheduleSupervisor(existing().assignedToUid)))) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'dueDate', 'reportTypeRequired', 'reportTypes',
+              'status', 'reviewNotes', 'reviewedBy', 'reviewedAt', 'updatedAt'
+            ])
+          ) ||
+          // Tier 2: Penerima tugas hanya mengirim laporan (status -> Menunggu Review, tidak bisa Selesai sendiri)
+          (
+            isActiveEmployee() &&
+            isOwner(existing().assignedToUid) &&
+            existing().status in ['Belum Dikerjakan', 'Sedang Dikerjakan', 'Ditolak'] &&
+            incoming().status == 'Menunggu Review' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reportText', 'reportPhotoName', 'reportPhotoUrl',
+              'reportDocumentName', 'reportDocumentUrl', 'submittedAt', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(todoId) &&
+        (isAdmin() ||
+          (isActiveEmployee() && isSupervisor() &&
+            (existing().assignedByUid == request.auth.uid || isScheduleSupervisor(existing().assignedToUid))));
+    }
+
+    // =========================================================================
+    // Collection 11-13: Konfigurasi Payroll Terpisah
+    // =========================================================================
+    match /payrollSettings/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isHrdClaim();
+      allow create, update: if isValidId(docId) &&
+        docId == 'global' &&
+        isAdmin() &&
+        isValidPayrollAdminSetting(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(docId) && isAdmin();
+    }
+
+    match /payrollPublicConfig/{docId} {
+      allow get: if isValidId(docId) && (isAdmin() || isActiveEmployee());
+      allow list: if isHrdClaim() || isVerified();
+      allow create, update: if isValidId(docId) &&
+        docId == 'global' &&
+        isAdmin() &&
+        isValidPayrollPublicSetting(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(docId) && isAdmin();
+    }
+
+    match /userPayrollConfigs/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isVerified() && (resource.data.uid == request.auth.uid || isHrdClaim());
+      allow create, update: if isValidId(uid) &&
+        isAdmin() &&
+        isValidUserPayrollConfig(incoming()) &&
+        incoming().uid == uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+  }
+}

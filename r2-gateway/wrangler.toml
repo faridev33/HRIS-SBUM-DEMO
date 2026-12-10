@@ -1,0 +1,36 @@
+# Gateway Cloudflare Worker untuk R2 — KHUSUS APLIKASI DEMO.
+#
+# Sengaja terpisah dari r2-gateway/ (produksi): Worker, bucket, origin, dan
+# proyek Supabase-nya berbeda, sehingga berkas demo tidak pernah bercampur
+# dengan data produksi.
+#
+# Deploy (dari folder ini):
+#   npx wrangler r2 bucket create sbe-hris-media-demo
+#   npx wrangler deploy
+name = "sbe-r2-gateway-demo"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+[[r2_buckets]]
+binding = "HRIS_BUCKET"
+bucket_name = "sbe-hris-media-demo"
+
+[vars]
+# Origin yang boleh mengakses gateway demo. Tambahkan alamat deploy demo Anda
+# (Vercel/Netlify) sebelum aplikasi dipakai orang lain.
+ALLOWED_ORIGINS = "http://localhost:5173,http://localhost:5174,http://127.0.0.1:5173,http://127.0.0.1:5174,https://demo-presensi-sbe.vercel.app"
+# WAJIB sama dengan VITE_SUPABASE_URL di .env.
+SUPABASE_URL = "https://wakrttffavjmdzbewhxg.supabase.co"
+BOOTSTRAP_ADMIN_EMAIL = "admin@demo.sbe.local"
+
+# Verifikasi token JWT Supabase:
+#   1. Token asimetris (ES256/RS256, default Supabase baru) diverifikasi lewat
+#      JWKS publik: {SUPABASE_URL}/auth/v1/.well-known/jwks.json — tanpa secret.
+#   2. Fallback ke Supabase Auth API memakai SUPABASE_ANON_KEY / SUPABASE_SERVICE_ROLE_KEY.
+#   3. SUPABASE_JWT_SECRET hanya perlu untuk proyek lama yang masih HS256.
+#
+# Secret (JANGAN taruh di file ini; set lewat `wrangler secret put <NAMA>`):
+#   SUPABASE_ANON_KEY          -> fallback verifikasi token via Auth API
+#   SUPABASE_SERVICE_ROLE_KEY  -> WAJIB agar Admin HRD/Supervisor dapat mengakses
+#                                 folder karyawan lain + fallback verifikasi token
+#   SUPABASE_JWT_SECRET        -> opsional, hanya untuk proyek HS256 lama

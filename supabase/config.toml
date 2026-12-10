@@ -1,0 +1,50 @@
+# Konfigurasi Supabase CLI untuk PROYEK DEMO.
+#
+# `project_id` sengaja tidak diisi: `npx supabase link --project-ref <ref>`
+# akan mengisinya dengan ref proyek Supabase demo (jangan pakai ref produksi).
+#
+# Terapkan ke proyek demo:
+#   npx supabase link --project-ref <ref-proyek-demo>
+#   npx supabase config push      # site_url, redirect, dan verify_jwt di bawah
+#   npx supabase functions deploy
+#   npx supabase secrets set APP_ORIGIN="http://localhost:5173"
+
+# Site URL = alamat aplikasi demo (localhost saat pengujian). Ganti ke domain
+# demo sebelum dipakai berbagi, lalu `npx supabase config push` lagi: GoTrue
+# membuang `redirectTo` yang tidak cocok dengan daftar ini.
+[auth]
+site_url = "http://localhost:5173"
+additional_redirect_urls = [
+  "http://localhost:5173/**",
+  "http://localhost:5174/**",
+  "https://demo-presensi-sbe.vercel.app/**",
+]
+
+[api]
+enabled = true
+port = 54321
+
+[db]
+port = 54322
+major_version = 15
+
+[studio]
+enabled = true
+port = 54323
+
+# Fungsi ini memverifikasi token sendiri di dalam kode (termasuk event telemetry
+# pra-login), jadi verifikasi JWT gateway dimatikan — sama seperti produksi.
+[functions.provision-employee]
+verify_jwt = false
+
+[functions.set-employee-active]
+verify_jwt = false
+
+[functions.delete-employee]
+verify_jwt = false
+
+[functions.reset-employee-password]
+verify_jwt = false
+
+[functions.telemetry]
+verify_jwt = false

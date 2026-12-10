@@ -1,0 +1,51 @@
+{
+  "name": "react-example",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "start": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "clean": "rm -rf dist",
+    "lint": "tsc --noEmit",
+    "test": "node scripts/run-utils-tests.mjs",
+    "demo:sql": "node scripts/generate-demo-sql.mjs",
+    "demo:check": "node scripts/verify-demo-sql.mjs"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.2",
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
+    "@supabase/supabase-js": "^2.120.0",
+    "@tailwindcss/vite": "^4.3.3",
+    "@types/leaflet": "^1.9.23",
+    "@vitejs/plugin-react": "^6.1.1",
+    "eslint": "^10.15.0",
+    "jsqr": "^1.4.0",
+    "leaflet": "^1.9.4",
+    "lucide-react": "^0.546.0",
+    "motion": "^12.23.24",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "vite": "^8.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.4.21",
+    "esbuild": "^0.28.0",
+    "tailwindcss": "^4.3.3",
+    "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "@typescript-eslint/rule-tester": "8.57.2",
+    "@typescript-eslint/typescript-estree": "8.57.2",
+    "@typescript-eslint/parser": "8.57.2",
+    "@typescript-eslint/utils": "8.57.2"
+  },
+  "engines": {
+    "node": "22.x"
+  }
+}
