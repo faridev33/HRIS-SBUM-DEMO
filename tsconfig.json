@@ -28,7 +28,9 @@
     "dist",
     "r2-gateway",
     "supabase/functions",
+    "scripts/verify-send-push.ts",
     "monitoring/templates/**",
-    "monitoring/scripts/**"
+    "monitoring/scripts/**",
+    "tmp"
   ]
 }
