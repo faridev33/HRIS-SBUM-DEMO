@@ -15,6 +15,7 @@ import {
   toAppAuthUser,
 } from '../supabase';
 import { reportLoginFailure, trackTelemetry } from '../utils/telemetry';
+import { detachPushSubscription, syncPushSubscription } from '../utils/webPush';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   MEDIA_MAX_BYTES,
@@ -175,6 +176,20 @@ const LOCAL_ATTENDANCE_LOCATION_KEY = 'sbum_hris_attendance_location_v1';
 const LOCAL_SHIFT_SWAP_POLICY_KEY = 'sbum_hris_shift_swap_policy_v1';
 /** Preferensi tema tampilan (terang/gelap) yang dipilih user; bertahan lintas sesi. */
 const LOCAL_THEME_KEY = 'sbum_theme_v1';
+/** Latar Cosmic (kepadatan bintang, kekuatan latar) & opasitas lapis kaca kartu (1–100), lintas sesi. */
+const LOCAL_STAR_DENSITY_KEY = 'sbum_star_density_v1';
+const LOCAL_CARD_OPACITY_KEY = 'sbum_card_opacity_v1';
+const LOCAL_BG_STRENGTH_KEY = 'sbum_bg_strength_v1';
+/** Kekuatan blur latar Cosmic + lapis kaca kartu/panel dalam piksel (0–40),
+ *  lintas sesi. v2: kunci lama (v1) menyimpan nilai frost kartu yang tidak
+ *  terlihat, jadi sengaja tidak dimigrasikan agar bawaan tetap latar tajam. */
+const LOCAL_GLASS_BLUR_KEY = 'sbum_glass_blur_v2';
+/** Kepadatan 50 = jumlah baku (tampilan sebelum pengaturan ini ada). */
+const STAR_DENSITY_DEFAULT = 50;
+const CARD_OPACITY_DEFAULT = 100;
+const BG_STRENGTH_DEFAULT = 100;
+const GLASS_BLUR_DEFAULT = 0;
+const GLASS_BLUR_MAX = 40;
 
 /** Baca tema tersimpan; jatuh ke preferensi sistem bila belum pernah dipilih. */
 function loadStoredTheme(): ThemeMode {
@@ -186,6 +201,39 @@ function loadStoredTheme(): ThemeMode {
     // Abaikan storage yang tidak tersedia.
   }
   return 'dark';
+}
+
+/** Batasi nilai pengaturan ke rentang 1–100 (bulat); nilai rusak jatuh ke `fallback`. */
+function clampPercent(value: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(100, Math.max(1, Math.round(value)));
+}
+
+/** Baca pengaturan persen (1–100) tersimpan; jatuh ke `fallback` bila belum ada. */
+function loadStoredPercent(key: string, fallback: number): number {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return fallback;
+    return clampPercent(Number(raw), fallback);
+  } catch {
+    return fallback;
+  }
+}
+
+/** Blur kaca dalam piksel (0–40); 0 = tanpa blur. */
+function clampGlassBlur(value: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(GLASS_BLUR_MAX, Math.max(0, Math.round(value)));
+}
+
+function loadStoredGlassBlur(): number {
+  try {
+    const raw = localStorage.getItem(LOCAL_GLASS_BLUR_KEY);
+    if (raw === null) return GLASS_BLUR_DEFAULT;
+    return clampGlassBlur(Number(raw), GLASS_BLUR_DEFAULT);
+  } catch {
+    return GLASS_BLUR_DEFAULT;
+  }
 }
 
 /** Nilai enum opsional: dipakai bila cocok, selain itu string kosong (aman untuk rules). */
@@ -266,8 +314,6 @@ export interface HrdAddEmployeeInput extends EmployeePersonalData {
   contractType?: Employee['contractType'];
   contractEnd?: string;
   baseSalary?: number;
-  positionAllowance?: number;
-  mealTransportAllowance?: number;
   leaveQuota?: number;
   photoUrl?: string;
 }
@@ -325,6 +371,21 @@ interface HrisContextValue {
   theme: ThemeMode;
   setTheme: (mode: ThemeMode) => void;
   toggleTheme: () => void;
+  /** Kepadatan bintang latar Cosmic (1–100; 50 = jumlah baku). */
+  starDensity: number;
+  setStarDensity: (value: number) => void;
+  /** Opasitas lapis kaca kartu/panel: section.rounded-3xl, div.rounded-2xl.bg-white,
+   *  article.rounded-2xl, .modal-panel (1–100; 100 = sepekat aslinya). */
+  cardOpacity: number;
+  setCardOpacity: (value: number) => void;
+  /** Kekuatan blur latar Cosmic + lapis kaca kartu/panel dalam piksel
+   *  (0–40; 0 = latar setajam aslinya). */
+  glassBlur: number;
+  setGlassBlur: (value: number) => void;
+  /** Kekuatan latar Cosmic: gradasi + bintang + kanvas langit (1–100;
+   *  100 = sekuat desain aslinya, 1 = nyaris rata). */
+  bgStrength: number;
+  setBgStrength: (value: number) => void;
   loginWithEmail: (email: string, password: string) => AsyncResult;
   loginWithGoogle: () => AsyncResult;
   sendResetPassword: (email: string) => AsyncResult;
@@ -667,6 +728,18 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   const [wibNow, setWibNow] = useState(() => getWibComponents(new Date()));
   // Tema tampilan global (terang/gelap) — tersimpan lintas sesi.
   const [theme, setThemeState] = useState<ThemeMode>(loadStoredTheme);
+  // Latar Cosmic (kepadatan bintang) & opasitas lapis kaca kartu — tersimpan lintas sesi.
+  const [starDensity, setStarDensityState] = useState(() =>
+    loadStoredPercent(LOCAL_STAR_DENSITY_KEY, STAR_DENSITY_DEFAULT)
+  );
+  const [cardOpacity, setCardOpacityState] = useState(() =>
+    loadStoredPercent(LOCAL_CARD_OPACITY_KEY, CARD_OPACITY_DEFAULT)
+  );
+  const [glassBlur, setGlassBlurState] = useState(loadStoredGlassBlur);
+  // Kekuatan latar Cosmic (gradasi + bintang) — tersimpan lintas sesi.
+  const [bgStrength, setBgStrengthState] = useState(() =>
+    loadStoredPercent(LOCAL_BG_STRENGTH_KEY, BG_STRENGTH_DEFAULT)
+  );
 
   // Divisi dikelola oleh HRD (mulai kosong hingga HRD menambahkannya)
   const [divisions, setDivisions] = useState<string[]>(() =>
@@ -807,7 +880,54 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     }
   }, [theme]);
 
+  // Simpan pengaturan tampilan agar bertahan setelah refresh.
+  useEffect(() => {
+    try {
+      localStorage.setItem(LOCAL_STAR_DENSITY_KEY, String(starDensity));
+      localStorage.setItem(LOCAL_CARD_OPACITY_KEY, String(cardOpacity));
+      localStorage.setItem(LOCAL_BG_STRENGTH_KEY, String(bgStrength));
+      localStorage.setItem(LOCAL_GLASS_BLUR_KEY, String(glassBlur));
+    } catch {
+      // Abaikan storage yang tidak tersedia.
+    }
+  }, [starDensity, cardOpacity, bgStrength, glassBlur]);
+
+  // Opasitas lapis kaca kartu dipasang sebagai variabel di <html>; token
+  // --sbm-surface* (terang & gelap) mengalikannya, jadi kartu, panel, modal, dan
+  // baris zebra tabel ikut menyesuaikan tanpa kelas tambahan per elemen.
+  useEffect(() => {
+    document.documentElement.style.setProperty('--sbm-card-opacity', String(cardOpacity / 100));
+  }, [cardOpacity]);
+
+  // Kekuatan blur lapis kaca dipasang sebagai variabel di <html>; token
+  // backdrop-filter (kartu, panel, modal, navbar bawah) memakai variabel ini,
+  // jadi satu penggeser mengatur ketebalan kaca tanpa kelas tambahan.
+  useEffect(() => {
+    document.documentElement.style.setProperty('--sbm-glass-blur', `${glassBlur}px`);
+    // 0–1: dipakai lapisan kabut acrylic di atas langit (lihat index.css).
+    document.documentElement.style.setProperty('--sbm-frost-level', String(glassBlur / GLASS_BLUR_MAX));
+  }, [glassBlur]);
+
+  // Kekuatan latar dipasang sebagai variabel di <html>; aturan .sbm-starry-sky*
+  // memakai opasitas pembungkus langit, jadi gradasi + bintang + kanvas turun
+  // bersama dan yang tersisa hanya warna dasar halaman.
+  useEffect(() => {
+    document.documentElement.style.setProperty('--sbm-bg-strength', String(bgStrength / 100));
+  }, [bgStrength]);
+
   const setTheme = useCallback((mode: ThemeMode) => setThemeState(mode), []);
+  const setStarDensity = useCallback((value: number) => {
+    setStarDensityState((prev) => clampPercent(value, prev));
+  }, []);
+  const setCardOpacity = useCallback((value: number) => {
+    setCardOpacityState((prev) => clampPercent(value, prev));
+  }, []);
+  const setGlassBlur = useCallback((value: number) => {
+    setGlassBlurState((prev) => clampGlassBlur(value, prev));
+  }, []);
+  const setBgStrength = useCallback((value: number) => {
+    setBgStrengthState((prev) => clampPercent(value, prev));
+  }, []);
   const toggleTheme = useCallback(
     () => setThemeState((prev) => (prev === 'light' ? 'dark' : 'light')),
     []
@@ -889,6 +1009,15 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     isFirebaseSynced && firebaseUser?.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
   );
 
+  // Sinkronkan langganan Web Push setiap sesi terverifikasi aktif. Tidak pernah
+  // memunculkan prompt izin; prompt hanya dari tombol di Pengaturan.
+  useEffect(() => {
+    if (!isFirebaseSynced) return;
+    void syncPushSubscription().catch((err) => {
+      console.warn('[push] Sinkronisasi langganan gagal:', err);
+    });
+  }, [isFirebaseSynced]);
+
   const syncShiftConfigToFirestore = useCallback(
     async (
       partial: Partial<ShiftConfigSnapshot>,
@@ -933,26 +1062,18 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       nextUserConfigs: Record<string, UserPayrollConfig>,
       updatedByName?: string,
       changedUserUid?: string
-    ) => {
-      if (!isFirebaseSynced) return;
-      if (!isBootstrapAdmin && selfRole !== 'hrd') return;
+    ): Promise<{ ok: true } | { ok: false; error: string }> => {
+      if (!isFirebaseSynced) return { ok: true };
+      if (!isBootstrapAdmin && selfRole !== 'hrd') return { ok: true };
       try {
         const cleanJson = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
         const mergedSettings = cleanJson(mergePayrollSettings(nextSettings));
-        const { invoiceSettings: _invoiceSettings, ...publicSettings } = mergedSettings;
         const cleanComponents = cleanJson(nextComponents);
-        const publicComponents = cleanComponents.filter((c) => c.scope !== 'employee');
         const updatedBy = sanitizeString(updatedByName ?? firebaseUser?.displayName ?? 'HRD', 100);
 
         await setDoc(doc(db, 'payrollSettings', 'global'), {
           payrollSettings: mergedSettings,
           payslipComponents: cleanComponents,
-          updatedBy,
-          updatedAt: serverTimestamp(),
-        });
-        await setDoc(doc(db, 'payrollPublicConfig', 'global'), {
-          payrollSettings: publicSettings,
-          payslipComponents: publicComponents,
           updatedBy,
           updatedAt: serverTimestamp(),
         });
@@ -967,7 +1088,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
                   .map((c) => c.employeeUid as string),
               ])
             );
-        await Promise.allSettled(
+        const results = await Promise.allSettled(
           uidsToSync.map((targetUid) => {
             const cfg = cleanJson(nextUserConfigs[targetUid] ?? { workDaysTarget: 0 });
             const empComponents = cleanComponents.filter(
@@ -982,8 +1103,19 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
             });
           })
         );
+        const failed = results.find((r) => r.status === 'rejected');
+        if (failed && failed.status === 'rejected') {
+          throw failed.reason;
+        }
+        return { ok: true };
       } catch (err) {
-        console.warn('Simpan konfigurasi payroll ke Firestore gagal, tersimpan lokal:', err);
+        const msg =
+          err instanceof Error
+            ? err.message
+            : typeof err === 'object' && err !== null && 'message' in err
+              ? String(err.message)
+              : String(err);
+        return { ok: false, error: msg || 'Gagal menyimpan konfigurasi payroll ke database.' };
       }
     },
     [firebaseUser?.displayName, isBootstrapAdmin, isFirebaseSynced, selfRole]
@@ -1040,6 +1172,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     setAccountDisabledNotice(message);
     setProfileReady(false);
     setSelfRole(null);
+    await detachPushSubscription().catch(() => undefined);
     if (supabase) {
       await supabase.auth.signOut().catch(() => undefined);
     }
@@ -1122,8 +1255,6 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
             contractSigned: false,
             contractSignedAt: '',
             baseSalary: comp.baseSalary,
-            positionAllowance: comp.positionAllowance,
-            mealTransportAllowance: comp.mealTransportAllowance,
             leaveQuota: 12,
             active: true,
             createdAt: serverTimestamp(),
@@ -2138,6 +2269,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     clearSensitiveSessionData(true);
     setSelfRole(null);
     setProfileReady(false);
+    await detachPushSubscription().catch(() => undefined);
     if (supabase) {
       try {
         await supabase.auth.signOut();
@@ -2257,12 +2389,6 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     const baseSalary = isSupervisorActor
       ? comp.baseSalary
       : sanitizeMoney(input.baseSalary, 500_000_000, comp.baseSalary);
-    const positionAllowance = isSupervisorActor
-      ? comp.positionAllowance
-      : sanitizeMoney(input.positionAllowance, 200_000_000, comp.positionAllowance);
-    const mealTransportAllowance = isSupervisorActor
-      ? comp.mealTransportAllowance
-      : sanitizeMoney(input.mealTransportAllowance, 100_000_000, comp.mealTransportAllowance);
     const leaveQuota =
       input.leaveQuota !== undefined && Number.isFinite(Number(input.leaveQuota))
         ? Math.min(60, Math.max(0, Math.trunc(Number(input.leaveQuota))))
@@ -2385,8 +2511,6 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         contractSigned: false,
         contractSignedAt: '',
         baseSalary,
-        positionAllowance,
-        mealTransportAllowance,
         leaveQuota,
         active: true,
         ...(initialPhotoUrl ? { photoUrl: initialPhotoUrl } : {}),
@@ -2422,8 +2546,6 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           contractType,
           contractEnd,
           baseSalary,
-          positionAllowance,
-          mealTransportAllowance,
           leaveQuota,
           photoUrl: initialPhotoUrl,
         },
@@ -2455,8 +2577,6 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       contractSigned: false,
       contractSignedAt: '',
       baseSalary,
-      positionAllowance,
-      mealTransportAllowance,
       leaveQuota,
       active: true,
       ...(initialPhotoUrl ? { photoUrl: initialPhotoUrl } : {}),
@@ -2578,14 +2698,6 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       if (updates.baseSalary !== undefined) {
         const val = sanitizeMoney(updates.baseSalary, 500_000_000);
         if (val !== null) cleanUpdates.baseSalary = val;
-      }
-      if (updates.positionAllowance !== undefined) {
-        const val = sanitizeMoney(updates.positionAllowance, 200_000_000);
-        if (val !== null) cleanUpdates.positionAllowance = val;
-      }
-      if (updates.mealTransportAllowance !== undefined) {
-        const val = sanitizeMoney(updates.mealTransportAllowance, 100_000_000);
-        if (val !== null) cleanUpdates.mealTransportAllowance = val;
       }
     }
     if (updates.photoUrl !== undefined) {
@@ -6014,14 +6126,11 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       active: input.active ?? true,
       createdAt: `${nowWib.isoDate} ${nowWib.timeShort} WIB`,
     };
-    setPayslipComponents((prev) => {
-      const next = [component, ...prev];
-      saveStoredJson(LOCAL_PAYSLIP_COMPONENTS_KEY, next);
-      const changedUid = component.scope === 'employee' ? component.employeeUid : undefined;
-      void syncPayrollConfigToFirestore(payrollSettings, next, userPayrollConfigs, currentUser?.name, changedUid);
-      return next;
-    });
-    return { ok: true };
+    const next = [component, ...payslipComponents];
+    setPayslipComponents(next);
+    saveStoredJson(LOCAL_PAYSLIP_COMPONENTS_KEY, next);
+    const changedUid = component.scope === 'employee' ? component.employeeUid : undefined;
+    return syncPayrollConfigToFirestore(payrollSettings, next, userPayrollConfigs, currentUser?.name, changedUid);
   };
 
   const updatePayslipComponent: HrisContextValue['updatePayslipComponent'] = async (id, updates) => {
@@ -6032,32 +6141,27 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, error: 'Nama komponen minimal 3 karakter.' };
     }
     const existing = payslipComponents.find((item) => item.id === id);
-    setPayslipComponents((prev) => {
-      const next = prev.map((item) =>
-        item.id === id
-          ? { ...item, ...updates, name: updates.name ? sanitizeString(updates.name, 80) : item.name }
-          : item
-      );
-      saveStoredJson(LOCAL_PAYSLIP_COMPONENTS_KEY, next);
-      const changedUid =
-        (updates.scope ?? existing?.scope) === 'employee'
-          ? (updates.employeeUid ?? existing?.employeeUid)
-          : undefined;
-      void syncPayrollConfigToFirestore(payrollSettings, next, userPayrollConfigs, currentUser?.name, changedUid);
-      return next;
-    });
-    return { ok: true };
+    const next = payslipComponents.map((item) =>
+      item.id === id
+        ? { ...item, ...updates, name: updates.name ? sanitizeString(updates.name, 80) : item.name }
+        : item
+    );
+    setPayslipComponents(next);
+    saveStoredJson(LOCAL_PAYSLIP_COMPONENTS_KEY, next);
+    const changedUid =
+      (updates.scope ?? existing?.scope) === 'employee'
+        ? (updates.employeeUid ?? existing?.employeeUid)
+        : undefined;
+    return syncPayrollConfigToFirestore(payrollSettings, next, userPayrollConfigs, currentUser?.name, changedUid);
   };
 
   const deletePayslipComponent: HrisContextValue['deletePayslipComponent'] = async (id) => {
     const existing = payslipComponents.find((item) => item.id === id);
-    setPayslipComponents((prev) => {
-      const next = prev.filter((item) => item.id !== id);
-      saveStoredJson(LOCAL_PAYSLIP_COMPONENTS_KEY, next);
-      const changedUid = existing?.scope === 'employee' ? existing.employeeUid : undefined;
-      void syncPayrollConfigToFirestore(payrollSettings, next, userPayrollConfigs, currentUser?.name, changedUid);
-      return next;
-    });
+    const next = payslipComponents.filter((item) => item.id !== id);
+    setPayslipComponents(next);
+    saveStoredJson(LOCAL_PAYSLIP_COMPONENTS_KEY, next);
+    const changedUid = existing?.scope === 'employee' ? existing.employeeUid : undefined;
+    await syncPayrollConfigToFirestore(payrollSettings, next, userPayrollConfigs, currentUser?.name, changedUid);
   };
 
   const updatePayrollSettings: HrisContextValue['updatePayrollSettings'] = async (patch) => {
@@ -6108,8 +6212,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     }
     setPayrollSettings(next);
     saveStoredJson(LOCAL_PAYROLL_SETTINGS_KEY, next);
-    void syncPayrollConfigToFirestore(next, payslipComponents, userPayrollConfigs, currentUser?.name);
-    return { ok: true };
+    return syncPayrollConfigToFirestore(next, payslipComponents, userPayrollConfigs, currentUser?.name);
   };
 
   const updateUserPayrollConfig: HrisContextValue['updateUserPayrollConfig'] = async (
@@ -6149,13 +6252,10 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: msg };
       }
     }
-    setUserPayrollConfigs((curr) => {
-      const updated = { ...curr, [uid]: next };
-      saveStoredJson(LOCAL_USER_PAYROLL_CONFIGS_KEY, updated);
-      void syncPayrollConfigToFirestore(payrollSettings, payslipComponents, updated, currentUser?.name, uid);
-      return updated;
-    });
-    return { ok: true };
+    const updated = { ...userPayrollConfigs, [uid]: next };
+    setUserPayrollConfigs(updated);
+    saveStoredJson(LOCAL_USER_PAYROLL_CONFIGS_KEY, updated);
+    return syncPayrollConfigToFirestore(payrollSettings, payslipComponents, updated, currentUser?.name, uid);
   };
 
   const resetAllDataKeepAdminOnly: HrisContextValue['resetAllDataKeepAdminOnly'] = async () => {
@@ -6204,6 +6304,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       await wipeCollection('employeeContracts', Object.keys(employeeContracts));
       await wipeCollection('employeeProfiles', Object.keys(employeePersonal));
       await wipeCollection('periodIncomes', []);
+      await wipeCollection('payrollPayouts', []);
       await wipeCollection('todos', todos.map((t) => t.id));
       await wipeCollection('userPayrollConfigs', Object.keys(userPayrollConfigs));
       await deleteDoc(doc(db, 'payrollSettings', 'global')).catch(() => undefined);
@@ -6547,6 +6648,17 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     let skipped = 0;
     let failed = 0;
 
+    // Ekstensi R2 harus mengikuti MIME data URL. Sebelumnya semua berkas dinamai .jpg,
+    // sehingga scan yang tersimpan sebagai `data:image/svg+xml` (placeholder demo) ikut
+    // diunggah sebagai .jpg padahal isinya SVG.
+    const r2ExtensionFor = (dataUrl: string, fallback: string): string => {
+      const match = /^data:image\/([a-z0-9.+-]+);base64,/i.exec(dataUrl);
+      const subtype = (match?.[1] ?? '').toLowerCase();
+      if (subtype === 'jpeg' || subtype === 'jpg') return 'jpg';
+      if (/^[a-z0-9]{2,5}$/.test(subtype)) return subtype;
+      return fallback;
+    };
+
     // 1. Foto Profil Karyawan
     for (const emp of employees) {
       if (!emp.photoUrl) continue;
@@ -6558,7 +6670,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       try {
         const nextUrl = await uploadDataUrlToR2(
           emp.photoUrl,
-          buildR2ObjectKey('profiles', emp.uid, `avatar_${Date.now()}.jpg`)
+          buildR2ObjectKey('profiles', emp.uid, `avatar_${Date.now()}.${r2ExtensionFor(emp.photoUrl, 'jpg')}`)
         );
         if (isFirebaseSynced) {
           await updateDoc(doc(db, 'employees', emp.uid), {
@@ -6591,7 +6703,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         try {
           const nextUrl = await uploadDataUrlToR2(
             val,
-            buildR2ObjectKey('documents', uid, `${kind}_${Date.now()}.jpg`)
+            buildR2ObjectKey('documents', uid, `${kind}_${Date.now()}.${r2ExtensionFor(val, 'jpg')}`)
           );
           if (isFirebaseSynced) {
             await setDoc(doc(db, 'employeeDocuments', `${uid}_${kind}`), {
@@ -6625,7 +6737,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         try {
           updates.clockInPhotoUrl = await uploadAttendancePhoto(
             rec.clockInPhotoUrl,
-            buildR2ObjectKey('attendance', rec.uid, `${rec.date}_in_${Date.now()}.jpg`)
+            buildR2ObjectKey('attendance', rec.uid, `${rec.date}_in_${Date.now()}.${r2ExtensionFor(rec.clockInPhotoUrl ?? '', 'jpg')}`)
           );
           migrated++;
         } catch {
@@ -6637,7 +6749,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         try {
           updates.clockOutPhotoUrl = await uploadAttendancePhoto(
             rec.clockOutPhotoUrl,
-            buildR2ObjectKey('attendance', rec.uid, `${rec.date}_out_${Date.now()}.jpg`)
+            buildR2ObjectKey('attendance', rec.uid, `${rec.date}_out_${Date.now()}.${r2ExtensionFor(rec.clockOutPhotoUrl ?? '', 'jpg')}`)
           );
           migrated++;
         } catch {
@@ -6739,6 +6851,14 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     theme,
     setTheme,
     toggleTheme,
+    starDensity,
+    setStarDensity,
+    cardOpacity,
+    setCardOpacity,
+    glassBlur,
+    setGlassBlur,
+    bgStrength,
+    setBgStrength,
     loginWithEmail,
     loginWithGoogle,
     sendResetPassword,
