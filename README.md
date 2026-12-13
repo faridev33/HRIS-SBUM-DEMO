@@ -258,6 +258,18 @@ Aplikasi ini SPA statis; `vercel.json` dan `netlify.toml` sudah menetapkan build
 
 Pada Vercel, build gagal dengan pesan yang menyebut variabel mana yang salah bila `VITE_SUPABASE_URL`/`VITE_SUPABASE_ANON_KEY` masih kosong atau salah bentuk.
 
+### Versi & Rollback
+
+Setiap rilis diberi nomor versi dan tag git, sehingga bug di produksi bisa dikembalikan ke versi sebelumnya:
+
+```bash
+npm run versi                                        # lihat versi/tag sekarang
+npm run rilis -- 1.0.1 --pesan "fix: ..." --ya       # build + tag + push (memicu deploy)
+npm run rollback -- v1.0.0 --ya                      # kembalikan kode ke tag lama
+```
+
+Rollback instan tanpa build tersedia di Vercel: **Deployments → deployment stabil → Promote to Production**. Panduan lengkap (termasuk batasan: database, Edge Function, dan env var tidak ikut rollback) ada di [MANUAL-VERSI-DAN-ROLLBACK.md](MANUAL-VERSI-DAN-ROLLBACK.md).
+
 ## Keamanan
 
 - **`.env` tidak ikut ter-commit.** `.gitignore` memuat `.env*` dengan pengecualian `!.env.example`, jadi hanya contohnya yang masuk repo.
