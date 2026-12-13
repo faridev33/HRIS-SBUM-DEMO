@@ -14,9 +14,11 @@ import {
   Sparkles,
   Trash2,
   User,
+  UserPlus,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import { MarkdownView } from '../../shared/MarkdownView';
+import { AiEmployeeActionCard } from './AiEmployeeActionCard';
 import type { AttendanceRecord, Employee, LeaveRequest, OvertimeRequest } from '../../types/hris';
 import { loadAiConfig, loadProbeCache, isProbeCacheFresh, probeAiBase, saveProbeCache, type AiConfig, type AiProbeResult } from '../../utils/aiConfig';
 import { requestAiChat, type AiChatMessage } from '../../utils/aiClient';
@@ -31,9 +33,18 @@ import {
   saveChatSessions,
   scoreChunks,
   trimSessions,
+  type ChatMessageAction,
   type ChatSession,
   type ScoredChunk,
 } from '../../utils/aiRag';
+import {
+  buildActionRows,
+  extractActionBlocks,
+  hasCreateEmployeeIntent,
+  parseQuickEmployeeLines,
+  summarizeActionRows,
+} from '../../utils/aiActions';
+import type { EmployeeImportRow } from '../../utils/employeeImport';
 
 interface AiAssistantViewProps {
   /** Membuka Pengaturan (bagian Asisten AI) dari panel AI. */
@@ -105,7 +116,7 @@ function upsertSession(sessions: ChatSession[], next: ChatSession): ChatSession[
 }
 
 export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
-  const { currentUser, employees, attendance, leaves, overtimes } = useHris();
+  const { currentUser, employees, attendance, leaves, overtimes, divisions, addEmployeeByHrd, wibNow } = useHris();
 
   const [config, setConfig] = useState<AiConfig>(() => loadAiConfig());
   const [probe, setProbe] = useState<AiProbeResult | null>(() => {
@@ -198,6 +209,33 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
     );
     setRetrievalBadge({ query: text, chunks: retrieval.chunks });
 
+    // Format cepat yang diisi HRD sendiri: "Nama | email | Divisi | Jabatan".
+    // Deterministik, jadi tidak bergantung pada kemampuan instruksi model.
+    const quickDrafts = hasCreateEmployeeIntent(text) ? parseQuickEmployeeLines(text) : [];
+    if (quickDrafts.length > 0) {
+      const cardNow = new Date().toISOString();
+      const cardSession: ChatSession = {
+        ...nextSession,
+        updatedAt: cardNow,
+        messages: [
+          ...nextSession.messages,
+          {
+            id: createId('msg'),
+            role: 'assistant',
+            content:
+              `Saya menangkap **${quickDrafts.length} calon karyawan** dari pesan Anda. ` +
+              'Periksa kartu di bawah, lengkapi divisi/jabatan bila masih kosong, lalu tekan tombol ' +
+              'untuk membuat akunnya.',
+            createdAt: cardNow,
+            action: { kind: 'create_employees', drafts: quickDrafts, state: 'pending' },
+          },
+        ],
+      };
+      persist(upsertSession(withUser, cardSession));
+      setBusy(false);
+      return;
+    }
+
     const messages: AiChatMessage[] = [
       {
         role: 'system',
@@ -205,6 +243,7 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
           contextText: retrieval.contextText,
           dataContext,
           userName: currentUser?.name,
+          divisions,
         }),
       },
       ...nextSession.messages.slice(-12).map((message) => ({
@@ -216,16 +255,29 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
     setBusy(true);
     try {
       const result = await requestAiChat(config, messages, { maxTokens: 900 });
+      // Model boleh MENGAJUKAN pembuatan karyawan lewat blok JSON; kartu konfirmasi
+      // yang menjalankan, sehingga model tidak pernah menulis ke database sendiri.
+      const parsed = extractActionBlocks(result.content);
+      const doneNow = new Date().toISOString();
       const done: ChatSession = {
         ...nextSession,
-        updatedAt: new Date().toISOString(),
+        updatedAt: doneNow,
         messages: [
           ...nextSession.messages,
           {
             id: createId('msg'),
             role: 'assistant',
-            content: result.content,
-            createdAt: new Date().toISOString(),
+            content: parsed.text || result.content,
+            createdAt: doneNow,
+            ...(parsed.drafts.length > 0
+              ? {
+                  action: {
+                    kind: 'create_employees' as const,
+                    drafts: parsed.drafts,
+                    state: 'pending' as const,
+                  },
+                }
+              : {}),
           },
         ],
       };
@@ -236,6 +288,86 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
     } finally {
       setBusy(false);
     }
+  };
+
+  /** Jalankan usulan aksi: buat akun lewat alur yang sama dengan Input Karyawan Baru. */
+  const runEmployeeAction = async (sessionId: string, messageId: string) => {
+    const session = sessions.find((item) => item.id === sessionId);
+    const message = session?.messages.find((item) => item.id === messageId);
+    if (!session || !message?.action || message.action.state !== 'pending' || busy) return;
+
+    const rows = buildActionRows(message.action.drafts, {
+      existingEmails: employees.map((employee) => employee.email),
+      divisions,
+      today: wibNow.isoDate,
+    });
+    const valid = rows.filter((row) => row.errors.length === 0);
+    if (valid.length === 0) return;
+
+    setBusy(true);
+    setError(null);
+    const results: Array<{ name: string; ok: boolean; message: string }> = [];
+    try {
+      for (const row of valid) {
+        const supervisorUid = row.input.supervisorEmail
+          ? employees.find((employee) => employee.email.toLowerCase() === row.input.supervisorEmail)?.uid
+          : '';
+        const result = await addEmployeeByHrd({
+          name: row.input.name,
+          email: row.input.email,
+          position: row.input.position,
+          division: row.input.division,
+          role: row.input.role,
+          joinDate: row.input.joinDate,
+          contractType: row.input.contractType,
+          contractEnd: row.input.contractEnd,
+          baseSalary: row.input.baseSalary,
+          leaveQuota: row.input.leaveQuota,
+          phone: row.input.phone,
+          address: row.input.address,
+          shiftCode: row.input.shiftCode,
+          supervisorUid: supervisorUid || undefined,
+          initialPassword: row.input.initialPassword,
+        });
+        results.push({
+          name: row.input.name,
+          ok: result.ok,
+          message: result.ok
+            ? `Akun dibuat. Kata sandi awal: ${row.input.initialPassword}`
+            : result.error,
+        });
+      }
+    } finally {
+      const stamp = new Date().toISOString();
+      persist(
+        upsertSession(sessions, {
+          ...session,
+          updatedAt: stamp,
+          messages: session.messages.map((item) =>
+            item.id === messageId && item.action
+              ? { ...item, action: { ...item.action, state: 'done' as const, results } }
+              : item
+          ),
+        })
+      );
+      setBusy(false);
+    }
+  };
+
+  const cancelEmployeeAction = (sessionId: string, messageId: string) => {
+    const session = sessions.find((item) => item.id === sessionId);
+    if (!session) return;
+    persist(
+      upsertSession(sessions, {
+        ...session,
+        updatedAt: new Date().toISOString(),
+        messages: session.messages.map((item) =>
+          item.id === messageId && item.action
+            ? { ...item, action: { ...item.action, state: 'cancelled' as const } }
+            : item
+        ),
+      })
+    );
   };
 
   const startNewChat = () => {
@@ -443,6 +575,30 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
                     </button>
                   ))}
                 </div>
+
+                <div className="rounded-2xl border border-[#C69214]/40 bg-[#FFFBEB] px-3 py-2.5 space-y-1.5">
+                  <p className="text-[11px] font-extrabold text-[#0B2453] inline-flex items-center gap-1.5">
+                    <UserPlus className="w-3.5 h-3.5 text-[#C69214]" />
+                    Input karyawan lewat chat
+                  </p>
+                  <p className="text-[11px] leading-relaxed text-slate-600">
+                    Tulis <code className="rounded bg-white px-1">Nama | email | Divisi | Jabatan</code> — satu baris
+                    per karyawan, boleh banyak baris sekaligus. Asisten menyiapkan kartu konfirmasi, dan akun baru
+                    dibuat setelah Anda menekan tombolnya (kata sandi awal dibuat otomatis).
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setInput(
+                        'Tambah karyawan:\nBudi Santoso | budi.santoso@sbm.local | Operasional | Staf Operasional'
+                      )
+                    }
+                    className="h-8 px-2.5 rounded-lg bg-[#0B2453] text-[#F3CA62] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    Isi contoh format
+                  </button>
+                </div>
               </div>
             )}
 
@@ -463,6 +619,19 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
                     }`}
                   >
                     {isUser ? message.content : <MarkdownView content={message.content} />}
+                    {message.action && activeSession && (
+                      <AiEmployeeActionCard
+                        action={message.action}
+                        rows={buildActionRows(message.action.drafts, {
+                          existingEmails: employees.map((employee) => employee.email),
+                          divisions,
+                          today: wibNow.isoDate,
+                        })}
+                        busy={busy}
+                        onConfirm={() => void runEmployeeAction(activeSession.id, message.id)}
+                        onCancel={() => cancelEmployeeAction(activeSession.id, message.id)}
+                      />
+                    )}
                     <span
                       className={`mt-1 block text-[10px] font-semibold ${isUser ? 'text-white/60' : 'text-slate-400'}`}
                     >

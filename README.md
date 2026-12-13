@@ -220,6 +220,8 @@ Tanpa migrasi itu, unggahan dokumen pendukung ditolak database (`23514 violates 
 
 Catatan: impor bersifat **menambah** (bukan memperbarui). Email yang sudah terdaftar otomatis dilewati sehingga aman mengunggah berkas yang sama dua kali.
 
+**Input karyawan lewat chat** — tulis `Nama | email | Divisi | Jabatan` (satu baris per karyawan, boleh banyak baris); asisten menyiapkan **kartu konfirmasi** berisi status tiap baris, dan akun baru dibuat hanya setelah HRD menekan **Buat N akun** (memakai Edge Function `provision-employee`, kata sandi awal 12 karakter dibuat otomatis dan ditampilkan). Model juga boleh mengusulkan sendiri lewat blok JSON `create_employees`, tetapi tetap tidak pernah menulis ke database tanpa konfirmasi — baris yang datanya kurang (mis. divisi kosong) ditandai merah beserta alasannya.
+
 ## Akun Demo
 
 Kata sandi **semua** akun demo: `DemoSbe2026!`

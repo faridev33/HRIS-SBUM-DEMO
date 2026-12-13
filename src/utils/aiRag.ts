@@ -17,6 +17,26 @@ export interface ChatMessage {
   role: ChatRole;
   content: string;
   createdAt: string;
+  /**
+   * Aksi yang menunggu konfirmasi HRD (mis. usulan pembuatan akun karyawan dari
+   * model atau dari format cepat `Nama | email | Divisi | Jabatan`). Model tidak
+   * pernah menulis langsung ke database — kartu inilah satu-satunya jalur.
+   */
+  action?: ChatMessageAction;
+}
+
+export interface ChatMessageActionResult {
+  name: string;
+  ok: boolean;
+  message: string;
+}
+
+export interface ChatMessageAction {
+  kind: 'create_employees';
+  /** Nilai mentah per calon karyawan (divalidasi ulang saat kartu dirender). */
+  drafts: Array<Record<string, unknown>>;
+  state: 'pending' | 'done' | 'cancelled';
+  results?: ChatMessageActionResult[];
 }
 
 export interface ChatSession {
@@ -216,6 +236,8 @@ export function buildChatSystemPrompt(params: {
   dataContext?: string;
   userName?: string;
   today?: string;
+  /** Daftar divisi sah, supaya usulan aksi memakai nama divisi yang benar. */
+  divisions?: string[];
 }): string {
   const lines = [
     'Anda "Asisten HRIS SBUM", asisten untuk tim HRD/Admin PT Sinar Bunga Mas.',
@@ -246,6 +268,17 @@ export function buildChatSystemPrompt(params: {
     'Format jawaban dengan **Markdown**: tebal untuk istilah penting, daftar berpoin untuk langkah,',
     'dan tabel pipa GFM (header | pemisah | baris) bila membandingkan beberapa item — misalnya',
     'rekap per divisi, per periode, atau status pengajuan. Jangan membungkus seluruh jawaban dalam blok kode.',
+    '',
+    'KEMAMPUAN AKSI — membuat akun karyawan:',
+    'Anda boleh MENGAJUKAN pembuatan akun karyawan. Caranya: kumpulkan dulu Nama Lengkap, Email, Divisi, dan Jabatan',
+    `(divisi harus salah satu dari: ${params.divisions?.length ? params.divisions.join(', ') : '(lihat aplikasi)'}).`,
+    'Bila ada data yang belum disebut pengguna, TANYAKAN dengan sopan — jangan mengarang email, divisi, atau jabatan.',
+    'Setelah data lengkap (atau bila pengguna menyuruh langsung), akhiri jawaban dengan SATU blok kode berisi JSON persis:',
+    '```json',
+    '{"action":"create_employees","employees":[{"name":"Nama Lengkap","email":"email@sbm.local","division":"Operasional","position":"Staf Operasional","baseSalary":4500000}]}',
+    '```',
+    'Aturan aksi: blok ini hanya usulan — HRD masih harus menekan tombol konfirmasi di aplikasi, jadi jangan katakan',
+    '"sudah dibuat" sebelum dikonfirmasi. Jangan menyertakan NIK, kata sandi, atau nomor rekening di blok tersebut.',
     '',
     'Aturan: jangan mengarang angka atau kebijakan yang tidak ada di konteks. Bila informasi tidak tersedia,',
     'katakan apa adanya dan sebutkan data apa yang perlu dibuka di aplikasi (mis. Panel HRD -> Payroll).',
@@ -299,6 +332,39 @@ function defaultStore(): KeyValueStore | null {
   }
 }
 
+/** Baca aksi tersimpan dengan aman (histori lama tidak memuat `action`). */
+function parseStoredAction(raw: unknown): { action?: ChatMessageAction } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as Partial<ChatMessageAction>;
+  if (candidate.kind !== 'create_employees' || !Array.isArray(candidate.drafts)) return null;
+  const drafts = candidate.drafts.filter(
+    (draft): draft is Record<string, unknown> => !!draft && typeof draft === 'object'
+  );
+  if (drafts.length === 0) return null;
+  const state =
+    candidate.state === 'done' || candidate.state === 'cancelled' ? candidate.state : 'pending';
+  const results = Array.isArray(candidate.results)
+    ? candidate.results
+        .filter(
+          (result): result is ChatMessageActionResult =>
+            !!result && typeof result === 'object' && typeof (result as ChatMessageActionResult).message === 'string'
+        )
+        .map((result) => ({
+          name: String(result.name ?? ''),
+          ok: Boolean(result.ok),
+          message: result.message,
+        }))
+    : undefined;
+  return {
+    action: {
+      kind: 'create_employees',
+      drafts,
+      state,
+      ...(results && results.length > 0 ? { results } : {}),
+    },
+  };
+}
+
 export function loadChatSessions(store: KeyValueStore | null = defaultStore()): ChatSession[] {
   if (!store) return [];
   try {
@@ -322,6 +388,7 @@ export function loadChatSessions(store: KeyValueStore | null = defaultStore()): 
           role: candidate.role,
           content: candidate.content,
           createdAt: typeof candidate.createdAt === 'string' ? candidate.createdAt : new Date().toISOString(),
+          ...(parseStoredAction((candidate as { action?: unknown }).action) ?? {}),
         });
       }
       sessions.push({
