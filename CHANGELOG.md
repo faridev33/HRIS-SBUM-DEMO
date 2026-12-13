@@ -29,7 +29,7 @@ Alur rilis dan rollback: lihat [MANUAL-VERSI-DAN-ROLLBACK.md](MANUAL-VERSI-DAN-R
 
 ## [Belum dirilis]
 
-- Belum ada perubahan setelah versi 1.0.3.
+- Belum ada perubahan setelah versi 1.0.4.
 
 ## [1.0.0] - 2026-12-13
 
