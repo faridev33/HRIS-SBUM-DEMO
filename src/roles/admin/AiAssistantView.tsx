@@ -38,6 +38,15 @@ import {
 import { downloadSpreadsheet } from '../../utils/xlsxIo';
 import { downloadTextFile } from '../../utils/exportUtils';
 import {
+  buildIdentityAuditNarrative,
+  buildIdentityAuditTable,
+  detectIdentityAuditIntent,
+  summarizeIdentityAudit,
+  type IdentityDocumentStatus,
+  type IdentitySubject,
+} from '../../utils/identityAudit';
+import { evaluateEmployeeDocumentVerification } from '../../utils/hrisLogic';
+import {
   DOCUMENT_ACCEPT,
   MAX_DOCUMENT_LABEL,
   buildDocumentContext,
@@ -155,7 +164,18 @@ function upsertSession(sessions: ChatSession[], next: ChatSession): ChatSession[
 }
 
 export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
-  const { currentUser, employees, attendance, leaves, overtimes, divisions, addEmployeeByHrd, wibNow } = useHris();
+  const {
+    currentUser,
+    employees,
+    attendance,
+    leaves,
+    overtimes,
+    divisions,
+    addEmployeeByHrd,
+    employeeDocuments,
+    employeeDocumentMeta,
+    wibNow,
+  } = useHris();
 
   const [config, setConfig] = useState<AiConfig>(() => loadAiConfig());
   const [probe, setProbe] = useState<AiProbeResult | null>(() => {
@@ -392,6 +412,55 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
         setBusy(false);
         return;
       }
+    }
+
+    // Audit identitas (NIK/KTP, nomor KK, kecocokan nama/tanggal lahir/alamat, dan
+    // status dokumen) dihitung lokal — nomor identitas tidak pernah dikirim ke model.
+    const identityIntent = detectIdentityAuditIntent(
+      text,
+      employees.map((employee) => ({ uid: employee.uid, name: employee.name }))
+    );
+    if (identityIntent) {
+      const identityNow = new Date().toISOString();
+      const { subjects, documentsByUid } = identityTargets();
+      const scoped = identityIntent.employeeUid
+        ? subjects.filter((subject) => subject.uid === identityIntent.employeeUid)
+        : subjects;
+      const summary = summarizeIdentityAudit(scoped, documentsByUid, {
+        includeInactive: Boolean(identityIntent.employeeUid),
+      });
+      const table = buildIdentityAuditTable(summary);
+      const narrative = buildIdentityAuditNarrative(summary, {
+        ...(identityIntent.employeeName ? { employeeName: identityIntent.employeeName } : {}),
+      });
+      const identitySession: ChatSession = {
+        ...nextSession,
+        updatedAt: identityNow,
+        messages: [
+          ...nextSession.messages,
+          {
+            id: createId('msg'),
+            role: 'assistant',
+            content: narrative,
+            createdAt: identityNow,
+            ...(table.rows.length > 0
+              ? {
+                  action: {
+                    kind: 'export_table' as const,
+                    state: 'ready' as const,
+                    title: 'Audit Identitas Karyawan',
+                    headers: table.headers,
+                    rows: table.rows,
+                    format: 'xlsx' as const,
+                  },
+                }
+              : {}),
+          },
+        ],
+      };
+      persist(upsertSession(withUser, identitySession));
+      setBusy(false);
+      return;
     }
 
     // Niat ekspor berkas ditangani deterministik: baris dibangun aplikasi dari data
@@ -645,6 +714,37 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
             }
       )
     );
+  };
+
+  /** Data identitas karyawan + status KTP/KK untuk audit lokal (tanpa model). */
+  const identityTargets = (): {
+    subjects: IdentitySubject[];
+    documentsByUid: Record<string, IdentityDocumentStatus>;
+  } => {
+    const subjects: IdentitySubject[] = employees.map((employee) => ({
+      uid: employee.uid,
+      name: employee.name,
+      division: employee.division,
+      active: employee.active,
+      ktpNumber: employee.ktpNumber,
+      kkNumber: employee.kkNumber,
+      fullNameKtp: employee.fullNameKtp,
+      birthDate: employee.birthDate,
+      birthPlace: employee.birthPlace,
+      gender: employee.gender,
+      ktpAddress: employee.ktpAddress,
+      address: employee.address,
+      motherName: employee.motherName,
+    }));
+    const documentsByUid: Record<string, IdentityDocumentStatus> = {};
+    for (const employee of employees) {
+      const summary = evaluateEmployeeDocumentVerification({
+        documents: employeeDocuments[employee.uid] ?? {},
+        meta: employeeDocumentMeta[employee.uid] ?? {},
+      });
+      documentsByUid[employee.uid] = { ktp: summary.ktpStatus, kk: summary.kkStatus };
+    }
+    return { subjects, documentsByUid };
   };
 
   /** Jalankan usulan aksi: buat akun lewat alur yang sama dengan Input Karyawan Baru. */

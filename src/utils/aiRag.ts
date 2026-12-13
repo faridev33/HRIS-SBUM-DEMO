@@ -342,6 +342,11 @@ export function buildChatSystemPrompt(params: {
     '```',
     'Isi `rows` hanya dari data yang benar-benar diberikan pengguna — jangan menambah baris karangan.',
     '',
+    'KEMAMPUAN AUDIT IDENTITAS (NIK/KTP & KK):',
+    'Bila HRD meminta cek/validasi NIK, KTP, atau KK, aplikasi yang menjalankan audit lokal dan menampilkan',
+    'hasilnya; Anda tidak menerima nomor identitas. Jangan menilai sendiri valid/tidaknya sebuah NIK dan jangan',
+    'meminta HRD menempelkan NIK atau nomor KK di chat — arahkan ke menu Detail Karyawan / Validasi KTP/KK.',
+    '',
     'Aturan: jangan mengarang angka atau kebijakan yang tidak ada di konteks. Bila informasi tidak tersedia,',
     'katakan apa adanya dan sebutkan data apa yang perlu dibuka di aplikasi (mis. Panel HRD -> Payroll).',
     'Jangan pernah membocorkan NIK, nomor rekening, NPWP, atau dokumen pribadi karyawan.'

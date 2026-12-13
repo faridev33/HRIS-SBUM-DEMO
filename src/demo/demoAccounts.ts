@@ -868,6 +868,26 @@ function addYears(isoDate: string, years: number): string {
 }
 
 /** Menurunkan 50 akun lengkap dari seed ringkas (deterministik). */
+/**
+ * NIK demo yang konsisten dengan tanggal lahir & jenis kelamin: 6 digit wilayah
+ * (317501 = Jakarta Selatan) + DDMMYY (tanggal +40 untuk perempuan) + 4 digit urut.
+ * Dipakai agar audit identitas di aplikasi tidak menandai NIK contoh sebagai
+ * "tidak wajar".
+ */
+function buildDemoNikNumber(
+  year: number,
+  month: number,
+  day: number,
+  gender: string,
+  index: number
+): string {
+  const marker = day + (String(gender ?? '').trim().toUpperCase().startsWith('P') ? 40 : 0);
+  const sequence = String(1000 + ((index * 37) % 9000)).padStart(4, '0');
+  return `317501${String(marker).padStart(2, '0')}${String(month).padStart(2, '0')}${String(
+    year % 100
+  ).padStart(2, '0')}${sequence}`;
+}
+
 function buildAccounts(): DemoAccount[] {
   const supervisorsByDivision = new Map<DemoDivision, string[]>();
   for (const row of SEED) {
@@ -953,7 +973,13 @@ function buildAccounts(): DemoAccount[] {
       bankName: DEMO_BANKS[index % DEMO_BANKS.length],
       bankAccountName: row.name.toUpperCase(),
       bankAccountNumber: String(2000000000 + index * 1357913),
-      ktpNumber: `3175${pad(600000000 + index * 1472583, 12)}`,
+      ktpNumber: buildDemoNikNumber(
+        1978 + (index % 23),
+        1 + (index % 12),
+        1 + (index % 27),
+        row.gender,
+        index
+      ),
       kkNumber: `3175${pad(700000000 + index * 9638527, 12)}`,
       npwpNumber: index % 5 === 0 ? '' : `08${pad(2234567890123 + index * 211, 13)}`,
       phone: `0813${pad(45678901 + index * 193, 8)}`,
