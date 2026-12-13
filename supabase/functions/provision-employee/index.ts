@@ -3,20 +3,16 @@ import { corsHeaders, jsonResponse } from '../_shared/cors.ts';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-const NIK_PATTERN = /^[A-Z0-9-]{3,24}$/;
 
-function generateNik(divisionName: string, uid: string): string {
-  const prefixMap: Record<string, string> = {
-    HRD: 'HRD',
-    Security: 'SEC',
-    'Cleaning Service': 'CLN',
-    Operasional: 'OPS',
-    Keuangan: 'FIN',
-  };
-  const prefix = prefixMap[divisionName] ?? 'SBM';
-  const cleanSeed = uid.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
-  const suffix = (cleanSeed.slice(-4) || String(Date.now()).slice(-4)).padStart(4, '0');
-  return `${prefix}-${suffix}`;
+// NIK = PREFIX PERAN + YYYYMM (bulan masuk) + urutan 5 digit yang reset per bulan.
+const ROLE_NIK_PREFIX: Record<'hrd' | 'supervisor' | 'employee', string> = {
+  hrd: 'HRD',
+  supervisor: 'SPV',
+  employee: 'KRY',
+};
+
+function nikBaseFor(role: 'hrd' | 'supervisor' | 'employee', joinDate: string): string {
+  return `${ROLE_NIK_PREFIX[role]}${joinDate.slice(0, 7).replace('-', '')}`;
 }
 
 function asTrimmedString(val: unknown, maxLen: number): string {
@@ -152,16 +148,27 @@ Deno.serve(async (req) => {
     let resolvedNik = '';
 
     if (rawEmp) {
-      const requestedNik = asTrimmedString(rawEmp.nik, 24).toUpperCase();
-      resolvedNik = NIK_PATTERN.test(requestedNik)
-        ? requestedNik
-        : generateNik(resolvedDivisionName, newUid);
-
       const joinDateRaw = asTrimmedString(rawEmp.joinDate, 10);
       const contractEndRaw = asTrimmedString(rawEmp.contractEnd, 10);
       const todayIso = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
       const joinDate = ISO_DATE_PATTERN.test(joinDateRaw) ? joinDateRaw : todayIso;
       const contractEnd = ISO_DATE_PATTERN.test(contractEndRaw) ? contractEndRaw : todayIso;
+
+      // Nomor urut dihitung dari NIK yang sudah ada pada prefix+bulan yang sama.
+      const nikBase = nikBaseFor(targetRole, joinDate);
+      const { data: nikRows, error: nikErr } = await adminClient
+        .from('employees')
+        .select('nik')
+        .like('nik', `${nikBase}%`);
+      if (nikErr) {
+        await adminClient.auth.admin.deleteUser(newUid).catch(() => undefined);
+        return jsonResponse({ error: `Gagal menghitung nomor induk: ${nikErr.message}` }, 500);
+      }
+      let lastNikSequence = 0;
+      for (const row of nikRows ?? []) {
+        const seq = Number(String(row.nik).slice(nikBase.length));
+        if (Number.isFinite(seq) && seq > lastNikSequence) lastNikSequence = seq;
+      }
       const contractTypeRaw = asTrimmedString(rawEmp.contractType, 10);
       const contractType =
         contractTypeRaw === 'PKWT' || contractTypeRaw === 'PKO' || contractTypeRaw === 'PKWTT'
@@ -170,7 +177,6 @@ Deno.serve(async (req) => {
 
       const employeeRow = {
         uid: newUid,
-        nik: resolvedNik,
         name: displayName,
         email,
         phone: asTrimmedString(rawEmp.phone, 30),
@@ -191,7 +197,21 @@ Deno.serve(async (req) => {
         is_active: true,
       };
 
-      const { error: empInsertErr } = await adminClient.from('employees').insert(employeeRow);
+      // Retry singkat bila dua akun dibuat bersamaan dan nomor urut bertabrakan.
+      let empInsertErr: { code?: string; message?: string } | null = null;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        resolvedNik = `${nikBase}${String(lastNikSequence + 1).padStart(5, '0')}`;
+        const { error } = await adminClient
+          .from('employees')
+          .insert({ ...employeeRow, nik: resolvedNik });
+        if (!error) {
+          empInsertErr = null;
+          break;
+        }
+        empInsertErr = error;
+        if (error.code !== '23505' || !/nik/i.test(error.message ?? '')) break;
+        lastNikSequence += 1;
+      }
       if (empInsertErr) {
         // Rollback Auth user agar tidak ada akun yatim
         await adminClient.auth.admin.deleteUser(newUid).catch(() => undefined);

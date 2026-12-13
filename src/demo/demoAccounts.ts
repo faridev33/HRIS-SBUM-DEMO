@@ -818,13 +818,15 @@ const SEED: DemoSeedRow[] = [
   },
 ];
 
-const DIVISION_PREFIX: Record<DemoDivision, string> = {
-  HRD: 'HRD',
-  Security: 'SEC',
-  'Cleaning Service': 'CLN',
-  Operasional: 'OPS',
-  Keuangan: 'FIN',
+/** Prefix NIK menurut peran: SPV = supervisor, HRD = HRD, KRY = karyawan. */
+const ROLE_PREFIX: Record<DemoRole, string> = {
+  hrd: 'HRD',
+  supervisor: 'SPV',
+  employee: 'KRY',
 };
+
+/** Periode NIK (YYYYMM) dari tanggal masuk — dipakai juga sebagai reset urutan. */
+const DEMO_NIK_PERIOD = DEMO_JOIN_DATE.slice(0, 7).replace('-', '');
 
 /** Shift default per divisi (divariasikan ringan agar demo presensi terasa hidup). */
 const SHIFT_BY_DIVISION: Record<DemoDivision, (indexInDivision: number) => string> = {
@@ -876,10 +878,13 @@ function buildAccounts(): DemoAccount[] {
   }
 
   const usedByDivision = new Map<DemoDivision, number>();
+  const usedByRole = new Map<DemoRole, number>();
 
   return SEED.map((row, index) => {
     const indexInDivision = usedByDivision.get(row.division) ?? 0;
     usedByDivision.set(row.division, indexInDivision + 1);
+    const indexInRole = (usedByRole.get(row.role) ?? 0) + 1;
+    usedByRole.set(row.role, indexInRole);
 
     const supervisors = supervisorsByDivision.get(row.division) ?? [];
     const role = row.role;
@@ -905,7 +910,7 @@ function buildAccounts(): DemoAccount[] {
       division: row.division,
       position: row.position,
       shiftCode: SHIFT_BY_DIVISION[row.division](indexInDivision),
-      nik: `${DIVISION_PREFIX[row.division]}-${pad(indexInDivision + 1, 4)}`,
+      nik: `${ROLE_PREFIX[role]}${DEMO_NIK_PERIOD}${pad(indexInRole, 5)}`,
       supervisorEmail:
         role === 'employee' && supervisors.length > 0
           ? `${supervisors[indexInDivision % supervisors.length]}@${DEMO_EMAIL_DOMAIN}`

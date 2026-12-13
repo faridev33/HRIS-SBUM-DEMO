@@ -248,8 +248,12 @@ export type HrdEditableEmployeeFields = EmployeePersonalData &
     | 'leaveQuota'
   >;
 
-/** Jenis dokumen gambar karyawan (satu dokumen Firestore per gambar). */
-export type EmployeeDocumentKind = 'ktp' | 'kk';
+/**
+ * Jenis dokumen karyawan (satu dokumen tersimpan per jenis).
+ * `ktp` dan `kk` berupa foto terkompresi; `ijazah`, `sertifikat`, dan `lainnya`
+ * boleh PDF/Word/Excel yang disimpan di Cloudflare R2 sebagai object key.
+ */
+export type EmployeeDocumentKind = 'ktp' | 'kk' | 'ijazah' | 'sertifikat' | 'lainnya';
 
 /** Status validasi dokumen KTP/KK oleh Admin HRD. */
 export type DocumentValidationStatus = 'Menunggu' | 'Valid' | 'Ditolak';

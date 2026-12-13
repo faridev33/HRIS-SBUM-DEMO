@@ -30,3 +30,21 @@ test('kegagalan lain tetap memakai pesan izin/koneksi', () => {
   const message = describeDbFailure({ message: 'permission denied for table employees' });
   assert.equal(message, 'Operasi database gagal. Periksa izin akun dan koneksi Anda.');
 });
+
+test('CHECK constraint jenis dokumen mengarahkan ke migrasi 15, bukan pesan generik', () => {
+  const message = describeDbFailure({
+    code: '23514',
+    message:
+      'new row for relation "employee_documents" violates check constraint "employee_documents_kind_check"',
+  });
+  assert.match(message, /15-employee-document-kinds\.sql/);
+  assert.match(message, /NOTIFY pgrst/);
+
+  // CHECK constraint pada tabel lain tetap dijelaskan sebagai nilai yang ditolak.
+  const other = describeDbFailure({
+    code: '23514',
+    message: 'new row for relation "attendance_records" violates check constraint "attendance_late_check"',
+  });
+  assert.match(other, /Nilai ditolak aturan database/);
+  assert.doesNotMatch(other, /15-employee-document-kinds/);
+});

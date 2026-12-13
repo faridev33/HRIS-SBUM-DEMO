@@ -26,6 +26,7 @@ import {
   UserPlus,
   Users,
   UserX,
+  Upload,
   Wallet,
   X,
 } from 'lucide-react';
@@ -56,6 +57,8 @@ import { AdminInvoicePanel } from './AdminInvoicePanel';
 import { AdminPayrollPanel } from './AdminPayrollPanel';
 import { EmployeeDetailPage } from './EmployeeDetailPage';
 import { EmployeeExportDialog, type EmployeeExportConfig } from './EmployeeExportDialog';
+import { EmployeeImportDialog } from './EmployeeImportDialog';
+import type { EmployeeImportRowInput } from '../../utils/employeeImport';
 import { ExportAllPanel } from './ExportAllPanel';
 import { DivisiShiftPanel } from './DivisiShiftPanel';
 import { JadwalShiftPanel } from './JadwalShiftPanel';
@@ -129,6 +132,7 @@ export function HrdView({
     toggleEmployeeActive,
     updateEmployeeProfile,
     shiftTemplateFor,
+    addEmployeeByHrd,
   } = useHris();
 
   const [internalSubTab, setInternalSubTab] = useState<HrdSubTab>('persetujuan');
@@ -143,6 +147,7 @@ export function HrdView({
   const [divisionFilter, setDivisionFilter] = useState<string>('ALL');
   /** Pop-up ekspor Data Karyawan (format + kolom yang diunduh). */
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [importDialogOpen, setImportDialogOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const noticeTimerRef = useRef<number | null>(null);
@@ -204,6 +209,41 @@ export function HrdView({
       setNotice(null);
       noticeTimerRef.current = null;
     }, 4500);
+  };
+
+  /**
+   * Satu baris dari pop-up Impor Excel. Memakai alur yang sama dengan "Input
+   * Karyawan Baru" agar validasi email/divisi/peran tidak berbeda jalur.
+   */
+  const handleImportEmployee = async (input: EmployeeImportRowInput) => {
+    const supervisorUid = input.supervisorEmail
+      ? employees.find((emp) => emp.email.toLowerCase() === input.supervisorEmail)?.uid
+      : '';
+    const result = await addEmployeeByHrd({
+      name: input.name,
+      email: input.email,
+      position: input.position,
+      division: input.division,
+      role: input.role,
+      joinDate: input.joinDate,
+      contractType: input.contractType,
+      contractEnd: input.contractEnd,
+      baseSalary: input.baseSalary,
+      leaveQuota: input.leaveQuota,
+      phone: input.phone,
+      address: input.address,
+      shiftCode: input.shiftCode,
+      supervisorUid: supervisorUid || undefined,
+      initialPassword: input.initialPassword,
+    });
+    if (result.ok) {
+      showToast(`Karyawan ${input.name} ditambahkan dari Excel.`);
+      return {
+        ok: true,
+        note: `Akun login dibuat. Kata sandi awal: ${input.initialPassword}`,
+      };
+    }
+    return { ok: false, error: result.error };
   };
 
   /** Menandai karyawan sebagai bebas presensi (tidak perlu absen) atau mewajibkannya kembali. */
@@ -1120,6 +1160,14 @@ export function HrdView({
               </button>
               <button
                 type="button"
+                onClick={() => setImportDialogOpen(true)}
+                className="h-10 px-4 rounded-xl border border-[#C69214]/50 bg-[#FFFBEB] hover:bg-[#FFF4D6] text-[#0B2453] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Impor Excel</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setSubTab('input-karyawan')}
                 className="h-10 px-4 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
@@ -1140,6 +1188,16 @@ export function HrdView({
             />
           )}
 
+
+          {importDialogOpen && (
+            <EmployeeImportDialog
+              divisions={divisions}
+              existingEmails={employees.map((emp) => emp.email)}
+              today={wibNow.isoDate}
+              onImport={handleImportEmployee}
+              onClose={() => setImportDialogOpen(false)}
+            />
+          )}
 
           {filteredEmployees.length === 0 && (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center space-y-1">

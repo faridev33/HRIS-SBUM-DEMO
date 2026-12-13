@@ -25,5 +25,12 @@ export function describeDbFailure(error: unknown): string {
   if (/PGRST204|PGRST205|42703|42P01|schema cache|does not exist/i.test(msg)) {
     return `Tabel/kolom database belum tersedia — ${msg}. Jalankan migrasi SQL terkait di Supabase SQL Editor, lalu muat ulang skema (NOTIFY pgrst, 'reload schema';).`;
   }
+  // CHECK constraint: jenis dokumen baru (ijazah/sertifikat/lainnya) butuh migrasi 15.
+  if (/23514|violates check constraint/i.test(msg)) {
+    if (/employee_documents_kind_check|employee_documents/i.test(msg)) {
+      return `Jenis dokumen baru belum diizinkan database — ${msg}. Jalankan supabase/15-employee-document-kinds.sql di Supabase SQL Editor (berkasnya sudah memuat NOTIFY pgrst, 'reload schema';).`;
+    }
+    return `Nilai ditolak aturan database — ${msg}. Periksa pilihan yang diizinkan pada formulir.`;
+  }
   return 'Operasi database gagal. Periksa izin akun dan koneksi Anda.';
 }

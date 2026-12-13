@@ -174,6 +174,11 @@ export function SettingsView() {
   const documentInputRefs: Record<EmployeeDocumentKind, React.RefObject<HTMLInputElement | null>> = {
     ktp: useRef<HTMLInputElement>(null),
     kk: useRef<HTMLInputElement>(null),
+    // Dokumen pendukung (PDF/Word/Excel) hanya dikelola HRD di halaman Detail Karyawan,
+    // tetapi ref-nya tetap didaftarkan agar tipe Record tetap lengkap.
+    ijazah: useRef<HTMLInputElement>(null),
+    sertifikat: useRef<HTMLInputElement>(null),
+    lainnya: useRef<HTMLInputElement>(null),
   };
   const [busyDocument, setBusyDocument] = useState<EmployeeDocumentKind | null>(null);
   const [documentError, setDocumentError] = useState<string | null>(null);

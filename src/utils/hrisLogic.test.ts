@@ -31,7 +31,8 @@ import {
   formatNominal,
   formatRupiah,
   formatThousands,
-  generateEmployeeNik,
+  buildEmployeeNik,
+  nextEmployeeNikSequence,
   getDivisionCompensationDefaults,
   getWibComponents,
   hiddenShiftTemplates,
@@ -116,18 +117,26 @@ const sampleEmployee: Employee = {
   npwpNumber: '09.254.294.3-407.000',
 };
 
-test('sanitizeString, isValidEmailAddress, generateEmployeeNik, and division defaults', () => {
+test('sanitizeString, isValidEmailAddress, buildEmployeeNik, and division defaults', () => {
   assert.equal(sanitizeString('  Halo Dunia  ', 4), 'Halo');
   assert.equal(isValidEmailAddress('karyawan@sinarbungamas.co.id'), true);
   assert.equal(isValidEmailAddress('bukan-email'), false);
   assert.equal(isValidEmailAddress('a@b'), false);
 
-  const secNik = generateEmployeeNik('Security', 'firebaseUid98ab');
-  assert.equal(secNik, 'SEC-98AB');
-  assert.match(secNik, /^[A-Z0-9-]+$/);
+  assert.equal(buildEmployeeNik('supervisor', '2026-12-01', 12344), 'SPV20261212344');
+  assert.equal(buildEmployeeNik('hrd', '2026-01-01', 1), 'HRD20260100001');
+  assert.equal(buildEmployeeNik('employee', '2026-01-01', 40), 'KRY20260100040');
+  assert.match(buildEmployeeNik('supervisor', '2026-12-01', 12344), /^[A-Z]{3}\d{11}$/);
 
-  const clnNik = generateEmployeeNik('Cleaning Service', 'uid_1234');
-  assert.equal(clnNik, 'CLN-1234');
+  assert.equal(
+    nextEmployeeNikSequence(
+      ['SPV20261200001', 'SPV20261200007', 'KRY20261200009', 'SPV20260100100'],
+      'supervisor',
+      '2026-12-31'
+    ),
+    8
+  );
+  assert.equal(nextEmployeeNikSequence([], 'employee', '2026-12-01'), 1);
 
   const secComp = getDivisionCompensationDefaults('Security');
   assert.equal(secComp.contractType, 'PKO');

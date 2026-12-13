@@ -39,6 +39,8 @@ Aplikasi ini menyatukan seluruh alur tersebut dalam satu antarmuka web: karyawan
 - **Payroll & pajak** — slip gaji per periode (bulan kalender atau cut-off), penghasilan periodik (THR/bonus), potongan BPJS & PPh 21, Kertas Kerja PPh 21 dengan rekap bulanan (Januari–Desember, input tahun) dan total setahun penuh (biaya jabatan, PTKP/PKP, PPh Pasal 21 Desember), serta ekspor Excel/CSV per bulan atau setahun dengan cek-list kolom (termasuk Nama/Nomor REG, NPWP, data BPJS, dan rekap PPh 21) dan lembar rekap PTKP/TER.
 - **Bukti transfer gaji** — HRD menandai gaji periode yang sudah masuk rekening (nominal, tanggal, referensi bank, dan screenshot bukti opsional); karyawan melihat status **Sudah/Belum ditransfer** beserta tanggal, rekening tujuan, referensi, dan bukti gambar langsung di slip. Nominal & rekening disnapshot saat transfer agar bukti tidak berubah bila absensi dikoreksi. Setiap pencatatan, perubahan, dan pembatalan tercatat di riwayat audit (aktor + waktu).
 - **Asisten AI (HRD)** — menu **AI** berisi chatbot untuk pekerjaan HRD/Admin dan **histori percakapan** yang dipakai ulang lewat pencarian RAG lokal (TF-IDF + cosine, tanpa indeks vektor eksternal). Base URL, kunci API, dan model diatur dari **Pengaturan → Asisten AI** dan disimpan hanya di perangkat: tombol *Cek Base & Muat Model* menguji `GET /models` lalu mengisi daftar model otomatis, ditambah tombol *Uji Kirim* untuk membuktikan `POST /chat/completions` benar-benar menjawab.
+- **Dokumen karyawan** — selain foto KTP/KK terkompresi, HRD bisa mengunggah **PDF, Word, Excel** (Ijazah, Sertifikat, Dokumen lain) langsung dari halaman Detail Karyawan; berkas disimpan apa adanya di Cloudflare R2 (maks. 8 MB) dan diunduh kembali lewat tautan sementara.
+- **Impor & ekspor Excel karyawan** — tombol **Impor Excel** di Data Karyawan menyediakan template `.xlsx` siap isi, membaca `.xlsx/.xls/.csv`, memvalidasi tiap baris (email unik, divisi terdaftar, tanggal, gaji) sebelum membuat akun, dan menampilkan hasil per baris termasuk kata sandi awal yang dibuatkan otomatis. Ekspor Data Karyawan (Excel/CSV) tetap memakai pop-up kolom pilihan.
 - **Tiga peran** — HRD/Admin, Supervisor, dan Karyawan, masing-masing dengan navigasi dan hak akses berbeda (ditegakkan RLS di database).
 - **Lain-lain** — mode gelap/terang, notifikasi & daftar tugas, telemetry penggunaan fungsi, dan dashboard monitoring 50 pengguna.
 
@@ -192,6 +194,31 @@ Menu **AI** (khusus HRD/Admin) berisi chatbot dan histori percakapan yang dipaka
 3. **Model** — daftar model terisi otomatis dari base (bisa dicari dan dikelompokkan per penyedia). Bila server tidak menyediakan `/models`, kolomnya menjadi isian manual.
 
 Ketiga nilai hanya disimpan di `localStorage` perangkat — tidak dikirim ke Supabase, tidak masuk repo, dan tidak ikut ter-build. Bila situs dibuka lewat **https** (mis. Vercel) sementara base masih **http://localhost**, browser memblokir permintaan (mixed content); jalankan demo di `localhost` untuk memakai 9router lokal.
+
+### 9. Dokumen PDF/Word/Excel & impor karyawan dari Excel
+
+Dua fitur ini butuh satu migrasi SQL tambahan di Supabase SQL Editor:
+
+```sql
+-- isi berkas supabase/15-employee-document-kinds.sql
+alter table public.employee_documents drop constraint if exists employee_documents_kind_check;
+alter table public.employee_documents add constraint employee_documents_kind_check
+  check (kind in ('ktp','kk','ijazah','sertifikat','lainnya'));
+notify pgrst, 'reload schema';
+```
+
+Tanpa migrasi itu, unggahan dokumen pendukung ditolak database (`23514 violates check constraint employee_documents_kind_check`) dan aplikasi menampilkan pesan yang menyebut berkas migrasinya — bukan error generik.
+
+**Unggah dokumen**: buka **Panel HRD → Data Karyawan → Detail** karyawan, bagian **Dokumen Pendukung (PDF / Word / Excel)**. Tiga slot: Ijazah, Sertifikat, Dokumen lain. Berkas PDF/Word/Excel/CSV/gambar (JPEG/PNG/WebP) maksimal **8 MB** disimpan apa adanya di R2 (worker `sbe-r2-gateway-demo` sudah mengizinkan tipe Office dan ukuran 8 MB untuk folder `documents`), sedangkan foto KTP/KK tetap dikompres 250 KB.
+
+**Impor karyawan**: **Panel HRD → Data Karyawan → Impor Excel**.
+
+1. **Unduh Template Excel** — menghasilkan `.xlsx` dua sheet: `Data Karyawan` (header + satu baris contoh) dan `Petunjuk Kolom`.
+2. Isi satu baris per karyawan. Kolom wajib: **Nama Lengkap, Email, Divisi, Jabatan**. Opsional: Peran, Tanggal Masuk, Tipe Kontrak, Akhir Kontrak, Gaji Pokok, Kuota Cuti, Telepon, Alamat, Shift, Email Atasan, Kata Sandi Awal.
+3. Unggah kembali berkasnya (`.xlsx`, `.xls`, `.csv`). Aplikasi menampilkan **pratinjau per baris**: hijau = siap, merah = dilewati beserta alasannya (email tidak valid/ganda, divisi belum terdaftar, tanggal atau gaji salah, peran HRD di luar divisi HRD).
+4. Klik **Impor N Karyawan**. Setiap baris memakai alur yang sama dengan tombol *Input Karyawan Baru* (Edge Function `provision-employee`), jadi akun login benar-benar dibuat. Kolom **Kata Sandi Awal** boleh dikosongkan — kata sandi acak 12 karakter dibuatkan dan ditampilkan di daftar hasil agar bisa diserahkan ke karyawan.
+
+Catatan: impor bersifat **menambah** (bukan memperbarui). Email yang sudah terdaftar otomatis dilewati sehingga aman mengunggah berkas yang sama dua kali.
 
 ## Akun Demo
 

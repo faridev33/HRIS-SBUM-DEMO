@@ -23,6 +23,7 @@ import {
   compressPhotoForFirestore,
   estimateDataUrlBytes,
 } from '../utils/mediaCompression';
+import { isEmployeeDocumentKind } from '../utils/documentUpload';
 import { loadPeriodIncomes } from '../utils/periodIncomeStore';
 import {
   OperationType,
@@ -126,7 +127,7 @@ import {
   findApprovedLeaveOnDate,
   findScheduleConflict,
   findShiftTemplate,
-  generateEmployeeNik,
+  buildEmployeeNik,
   getDivisionCompensationDefaults,
   getWibComponents,
   hiddenShiftTemplates,
@@ -140,6 +141,7 @@ import {
   normalizeCustomShiftTemplates,
   normalizeShiftConfigSetting,
   normalizeShiftTime,
+  nextEmployeeNikSequence,
   normalizeShiftSwapPolicy,
   isValidIsoDateString,
   registerHiddenShiftTemplates,
@@ -1234,7 +1236,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           const name = sanitizeString(rawName.length >= 2 ? rawName : 'Admin HRD SBM', 100);
           const position = sanitizeString('HR Manager', 80);
           const comp = getDivisionCompensationDefaults(division);
-          const nik = 'ADMIN01';
+          const nik = buildEmployeeNik('hrd', nowWib.isoDate, 1);
           const contractEnd = `${nowWib.year + 1}-${String(nowWib.month + 1).padStart(2, '0')}-${String(nowWib.day).padStart(2, '0')}`;
 
           await setDoc(empRef, {
@@ -1557,7 +1559,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           validatedBy?: string;
           validatedAt?: string;
         };
-        if (!data.uid || (data.kind !== 'ktp' && data.kind !== 'kk') || !data.dataUrl) continue;
+        if (!data.uid || !isEmployeeDocumentKind(data.kind) || !data.dataUrl) continue;
         next[data.uid] = { ...next[data.uid], [data.kind]: data.dataUrl };
         const status: DocumentValidationStatus =
           data.validationStatus === 'Valid' ||
@@ -2492,7 +2494,15 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
 
     if (!isFirebaseSynced) {
       const empUid = `emp_${Date.now()}`;
-      const nik = generateEmployeeNik(targetDivision, empUid);
+      const nik = buildEmployeeNik(
+        role,
+        joinDate,
+        nextEmployeeNikSequence(
+          employees.map((e) => e.nik),
+          role,
+          joinDate
+        )
+      );
       const newEmp: Employee = {
         uid: empUid,
         nik,
@@ -2558,7 +2568,17 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, error: mapFirebaseAuthError(err) };
     }
 
-    const nik = serverNik || generateEmployeeNik(targetDivision, empUid);
+    const nik =
+      serverNik ||
+      buildEmployeeNik(
+        role,
+        joinDate,
+        nextEmployeeNikSequence(
+          employees.map((e) => e.nik),
+          role,
+          joinDate
+        )
+      );
     const newEmp: Employee = {
       uid: empUid,
       nik,
@@ -3044,7 +3064,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       const kinds: Partial<Record<EmployeeDocumentKind, string>> = { ...next[uid] };
       if (dataUrl) kinds[kind] = dataUrl;
       else delete kinds[kind];
-      if (kinds.ktp || kinds.kk) next[uid] = kinds;
+      // Simpan bila masih ada dokumen apa pun (KTP/KK maupun dokumen pendukung).
+      if (Object.values(kinds).some(Boolean)) next[uid] = kinds;
       else delete next[uid];
       return next;
     });

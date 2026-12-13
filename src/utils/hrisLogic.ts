@@ -662,21 +662,46 @@ export function calculateAge(birthDate: string, todayIso: string): number | null
   return age < 0 ? null : age;
 }
 
+/** Prefix 3 huruf NIK menurut peran akun. */
+export type EmployeeNikRole = 'hrd' | 'supervisor' | 'employee';
+
+const EMPLOYEE_NIK_PREFIX: Record<EmployeeNikRole, string> = {
+  hrd: 'HRD',
+  supervisor: 'SPV',
+  employee: 'KRY',
+};
+
 /**
- * Generates a clean, uppercase alphanumeric NIK matching ^[A-Z0-9\-]+$ from division and UID/seed.
+ * Periode YYYYMM dari tanggal masuk (joinDate). Bila tanggal tidak valid,
+ * pakai bulan berjalan WIB supaya NIK tetap terbentuk.
  */
-export function generateEmployeeNik(division: Division, seed: string): string {
-  const prefixMap: Record<Division, string> = {
-    HRD: 'HRD',
-    Security: 'SEC',
-    'Cleaning Service': 'CLN',
-    Operasional: 'OPS',
-    Keuangan: 'FIN',
-  };
-  const prefix = prefixMap[division] ?? 'SBM';
-  const cleanSeed = seed.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
-  const suffix = (cleanSeed.slice(-4) || String(Date.now()).slice(-4)).padStart(4, '0');
-  return `${prefix}-${suffix}`;
+export function employeeNikPeriod(joinDate: string): string {
+  const match = /^(\d{4})-(\d{2})/.exec(joinDate.trim());
+  if (match) return `${match[1]}${match[2]}`;
+  const nowWib = new Date(Date.now() + 7 * 3600_000);
+  return `${nowWib.getUTCFullYear()}${String(nowWib.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/** NIK lengkap: PREFIX + YYYYMM (bulan masuk) + urutan 5 digit. */
+export function buildEmployeeNik(role: EmployeeNikRole, joinDate: string, sequence: number): string {
+  const seq = Number.isFinite(sequence) ? Math.max(1, Math.trunc(sequence)) : 1;
+  return `${EMPLOYEE_NIK_PREFIX[role]}${employeeNikPeriod(joinDate)}${String(seq).padStart(5, '0')}`;
+}
+
+/** Urutan NIK berikutnya untuk prefix+periode, dihitung dari NIK yang sudah terpakai. */
+export function nextEmployeeNikSequence(
+  existingNiks: readonly string[],
+  role: EmployeeNikRole,
+  joinDate: string
+): number {
+  const base = `${EMPLOYEE_NIK_PREFIX[role]}${employeeNikPeriod(joinDate)}`;
+  let max = 0;
+  for (const nik of existingNiks) {
+    if (!nik.startsWith(base)) continue;
+    const seq = Number(nik.slice(base.length));
+    if (Number.isFinite(seq) && seq > max) max = seq;
+  }
+  return max + 1;
 }
 
 /**

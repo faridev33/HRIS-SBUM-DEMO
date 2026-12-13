@@ -20,6 +20,9 @@ const VALID_KEY_PATTERN =
   /^(profiles|documents|attendance|todos|leaves|payroll)\/[a-zA-Z0-9_-]{1,128}\/[a-zA-Z0-9._-]{1,160}$/;
 const MAX_PERMANENT_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MiB (Foto Profil, Foto KTP, Foto KK)
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MiB (Presensi, Tugas, Izin)
+// Dokumen pendukung karyawan (PDF, Word, Excel, CSV) wajar berukuran beberapa MB.
+const MAX_DOCUMENT_UPLOAD_BYTES = 8 * 1024 * 1024; // 8 MiB
+const DOCUMENT_FILE_EXTENSION = /\.(pdf|doc|docx|xls|xlsx|csv)$/i;
 
 // Tipe yang aman ditampilkan inline. Selain ini selalu diunduh sebagai
 // application/octet-stream agar konten HTML/SVG yang disamarkan sebagai gambar
@@ -30,6 +33,13 @@ const SAFE_MEDIA_TYPES: Record<string, true> = {
   'image/webp': true,
   'image/gif': true,
   'application/pdf': true,
+  // Dokumen kantor: hanya agar Content-Type tersimpan benar saat diunduh kembali.
+  // Penyajian tetap dipaksa "attachment" oleh handler GET /file (non-gambar).
+  'application/msword': true,
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': true,
+  'application/vnd.ms-excel': true,
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': true,
+  'text/csv': true,
 };
 
 function safeMediaType(raw: string | null | undefined): string {
@@ -382,14 +392,23 @@ export default {
         return json({ error: 'Format object key tidak valid.' }, 400, cors);
       }
       const folder = key.split('/')[0];
+      // Gambar profil/KTP/KK tetap 2 MB; dokumen pendukung (PDF/Word/Excel/CSV)
+      // di folder documents boleh sampai 8 MB.
+      const isDocumentFile = folder === 'documents' && DOCUMENT_FILE_EXTENSION.test(key);
       const isPermanentMedia = folder === 'profiles' || folder === 'documents';
-      const maxBytes = isPermanentMedia ? MAX_PERMANENT_UPLOAD_BYTES : MAX_UPLOAD_BYTES;
+      const maxBytes = isDocumentFile
+        ? MAX_DOCUMENT_UPLOAD_BYTES
+        : isPermanentMedia
+          ? MAX_PERMANENT_UPLOAD_BYTES
+          : MAX_UPLOAD_BYTES;
       if (upload.size === 0 || upload.size > maxBytes) {
         return json(
           {
-            error: isPermanentMedia
-              ? 'Ukuran foto profil, KTP, dan KK maksimal 2 MB.'
-              : 'Ukuran file maksimal 5 MB.',
+            error: isDocumentFile
+              ? 'Ukuran dokumen pendukung maksimal 8 MB.'
+              : isPermanentMedia
+                ? 'Ukuran foto profil, KTP, dan KK maksimal 2 MB.'
+                : 'Ukuran file maksimal 5 MB.',
           },
           400,
           cors
