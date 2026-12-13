@@ -18,6 +18,7 @@ import {
   buildImportTemplateGuideRows,
   parseImportTable,
   summarizeImport,
+  summarizeImportGaps,
   type EmployeeImportRow,
   type EmployeeImportRowInput,
 } from '../../utils/employeeImport';
@@ -71,6 +72,12 @@ export function EmployeeImportDialog({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const summary = useMemo(() => summarizeImport(rows), [rows]);
+  /**
+   * Kekurangan data pada berkas yang baru diunggah: kolom wajib yang hilang atau
+   * nilai wajib yang kosong/tidak valid. Ditampilkan sebagai pesan eksplisit
+   * "Data untuk membuat user kurang lengkap" + ajakan kirim ulang Excel.
+   */
+  const gapReport = useMemo(() => summarizeImportGaps(rows, missingHeaders), [rows, missingHeaders]);
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
@@ -127,10 +134,11 @@ export function EmployeeImportDialog({
       const table = parseImportTable(parsed.rows);
       setMissingHeaders(table.missingHeaders);
       if (table.missingHeaders.length > 0) {
-        setParseError(
-          `Kolom wajib tidak ditemukan: ${table.missingHeaders.join(', ')}. Unduh template terbaru agar nama kolomnya sama.`
-        );
+        // Kolom wajib ada yang hilang → panel "kurang lengkap" yang menjelaskan,
+        // jadi tidak perlu pesan galat terpisah.
+        setParseError(null);
         setRows([]);
+        setStep('choose');
         return;
       }
       const built = buildEmployeeImportRows(table, { existingEmails, divisions, today });
@@ -268,6 +276,111 @@ export function EmployeeImportDialog({
             {parseError}
           </p>
         )}
+
+        {!gapReport.complete &&
+          (gapReport.missingColumns.length > 0 || gapReport.fieldGaps.length > 0) && (
+            <section className="mt-3 rounded-2xl border-2 border-amber-300 bg-amber-50 p-4">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-extrabold text-amber-900">
+                    Data untuk membuat user kurang lengkap
+                  </p>
+                  <p className="mt-0.5 text-[11px] font-semibold text-amber-800">{gapReport.headline}</p>
+
+                  {gapReport.missingColumns.length > 0 && (
+                    <div className="mt-2 rounded-xl border border-amber-200 bg-white/80 p-2.5">
+                      <p className="text-[11px] font-extrabold text-amber-900">
+                        Kolom wajib belum ada di berkas
+                      </p>
+                      <ul className="mt-1 space-y-1">
+                        {gapReport.missingColumns.map((header) => {
+                          const column = EMPLOYEE_IMPORT_COLUMNS.find(
+                            (item) => item.header === header
+                          );
+                          return (
+                            <li key={header} className="text-[11px] text-amber-900">
+                              <strong>{header}</strong>
+                              {column ? ` — ${column.hint} (contoh: ${column.example || '—'})` : ''}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      <p className="mt-1 text-[10px] font-semibold text-amber-800">
+                        Nama kolom di baris pertama harus sama dengan template (mis. "Nama Lengkap",
+                        "Email", "Divisi", "Jabatan").
+                      </p>
+                    </div>
+                  )}
+
+                  {gapReport.fieldGaps.length > 0 && (
+                    <div className="mt-2 rounded-xl border border-amber-200 bg-white/80 p-2.5">
+                      <p className="text-[11px] font-extrabold text-amber-900">
+                        Data yang kurang per kolom
+                      </p>
+                      <ul className="mt-1 space-y-1.5">
+                        {gapReport.fieldGaps.map((gap) => (
+                          <li key={gap.field} className="text-[11px] leading-snug text-amber-900">
+                            <span className="inline-flex flex-wrap items-center gap-1">
+                              <strong>{gap.label}</strong>
+                              <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-800">
+                                {gap.required ? 'wajib' : 'opsional'} · {gap.count} baris
+                              </span>
+                              {gap.rows.length > 0 && (
+                                <span className="text-[10px] font-semibold text-amber-700">
+                                  baris {gap.rows.join(', ')}
+                                  {gap.count > gap.rows.length ? ', …' : ''}
+                                </span>
+                              )}
+                            </span>
+                            <span className="mt-0.5 block text-[10px] font-semibold text-amber-800">
+                              {gap.message}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <p className="mt-2 text-[11px] font-extrabold text-amber-900">
+                    Silakan perbaiki berkasnya, lalu kirim ulang Excel-nya.
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="h-9 px-3 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      Kirim Ulang Excel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void downloadTemplate()}
+                      disabled={templateBusy}
+                      className="h-9 px-3 rounded-xl border border-[#0B2453]/25 bg-white hover:bg-[#EAF2FD] disabled:opacity-60 text-[#0B2453] text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {templateBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                      Unduh Template
+                    </button>
+                    {summary.ready > 0 && step === 'preview' && (
+                      <button
+                        type="button"
+                        onClick={() => void runImport()}
+                        className="h-9 px-3 rounded-xl bg-[#C69214] hover:bg-[#b18212] text-[#0B2453] text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        Tetap impor {summary.ready} baris valid
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
 
         {(step === 'preview' || step === 'running' || step === 'done') && rows.length > 0 && (
           <section className="mt-3 space-y-3">

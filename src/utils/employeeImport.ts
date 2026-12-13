@@ -261,10 +261,19 @@ export function matchDivision(raw: unknown, divisions: string[]): string | null 
   return startsWith ?? null;
 }
 
+export interface EmployeeImportFieldIssue {
+  /** Kolom penyebab masalah (kunci template). */
+  field: keyof EmployeeImportRowInput;
+  /** Pesan siap dibaca HRD. */
+  message: string;
+}
+
 export interface EmployeeImportRow {
   rowNumber: number;
   input: EmployeeImportRowInput;
   errors: string[];
+  /** Versi terstruktur dari `errors` (dipakai ringkasan "data kurang lengkap"). */
+  issues: EmployeeImportFieldIssue[];
   /** true bila kata sandi awal dibuat otomatis (kolomnya dikosongkan HRD). */
   passwordGenerated: boolean;
 }
@@ -311,6 +320,12 @@ export function buildEmployeeImportRows(
 
   return table.rows.map(({ rowNumber, values }) => {
     const errors: string[] = [];
+    const issues: EmployeeImportFieldIssue[] = [];
+    /** Catat masalah sekali di `errors` (teks) dan `issues` (kolom penyebab). */
+    const flag = (field: keyof EmployeeImportRowInput, message: string) => {
+      errors.push(message);
+      issues.push({ field, message });
+    };
     const name = String(values.name ?? '').trim().replace(/\s+/g, ' ');
     const email = String(values.email ?? '').trim().toLowerCase();
     const position = String(values.position ?? '').trim();
@@ -318,40 +333,40 @@ export function buildEmployeeImportRows(
     const division = matchDivision(divisionText, context.divisions);
     const role = parseImportRole(values.role);
 
-    if (name.length < 2) errors.push('Nama Lengkap wajib diisi (minimal 2 huruf).');
-    if (!email) errors.push('Email wajib diisi.');
-    else if (!EMAIL_PATTERN.test(email)) errors.push(`Format email "${email}" tidak valid.`);
-    else if (existing.has(email)) errors.push(`Email ${email} sudah terdaftar di direktori.`);
-    else if (seenInFile.has(email)) errors.push(`Email ${email} ganda di dalam berkas.`);
+    if (name.length < 2) flag('name', 'Nama Lengkap wajib diisi (minimal 2 huruf).');
+    if (!email) flag('email', 'Email wajib diisi.');
+    else if (!EMAIL_PATTERN.test(email)) flag('email', `Format email "${email}" tidak valid.`);
+    else if (existing.has(email)) flag('email', `Email ${email} sudah terdaftar di direktori.`);
+    else if (seenInFile.has(email)) flag('email', `Email ${email} ganda di dalam berkas.`);
 
-    if (!divisionText) errors.push('Divisi wajib diisi.');
-    else if (!division) errors.push(`Divisi "${divisionText}" belum terdaftar (pilihan: ${context.divisions.join(', ')}).`);
-    if (position.length < 2) errors.push('Jabatan wajib diisi.');
+    if (!divisionText) flag('division', 'Divisi wajib diisi.');
+    else if (!division) flag('division', `Divisi "${divisionText}" belum terdaftar (pilihan: ${context.divisions.join(', ')}).`);
+    if (position.length < 2) flag('position', 'Jabatan wajib diisi.');
     if (role === 'hrd' && division && division !== 'HRD') {
-      errors.push('Peran HRD hanya boleh untuk divisi HRD.');
+      flag('role', 'Peran HRD hanya boleh untuk divisi HRD.');
     }
 
     const joinDate = parseImportDate(values.joinDate) || context.today;
     if (values.joinDate && !parseImportDate(values.joinDate)) {
-      errors.push('Tanggal Masuk tidak dikenali (pakai YYYY-MM-DD atau DD/MM/YYYY).');
+      flag('joinDate', 'Tanggal Masuk tidak dikenali (pakai YYYY-MM-DD atau DD/MM/YYYY).');
     }
     const contractEndRaw = parseImportDate(values.contractEnd);
     if (values.contractEnd && !contractEndRaw) {
-      errors.push('Akhir Kontrak tidak dikenali (pakai YYYY-MM-DD atau DD/MM/YYYY).');
+      flag('contractEnd', 'Akhir Kontrak tidak dikenali (pakai YYYY-MM-DD atau DD/MM/YYYY).');
     }
 
     const baseSalary = parseImportNumber(values.baseSalary);
     if (values.baseSalary !== undefined && baseSalary === null) {
-      errors.push('Gaji Pokok harus berupa angka.');
+      flag('baseSalary', 'Gaji Pokok harus berupa angka.');
     }
     const leaveQuota = parseImportNumber(values.leaveQuota);
     if (values.leaveQuota !== undefined && leaveQuota === null) {
-      errors.push('Kuota Cuti harus berupa angka.');
+      flag('leaveQuota', 'Kuota Cuti harus berupa angka.');
     }
 
     const providedPassword = String(values.initialPassword ?? '').trim();
     if (providedPassword && providedPassword.length < 8) {
-      errors.push('Kata Sandi Awal minimal 8 karakter.');
+      flag('initialPassword', 'Kata Sandi Awal minimal 8 karakter.');
     }
     const passwordGenerated = providedPassword.length === 0;
     const initialPassword = passwordGenerated ? generateInitialPassword() : providedPassword;
@@ -380,6 +395,7 @@ export function buildEmployeeImportRows(
         initialPassword,
       },
       errors,
+      issues,
       passwordGenerated,
     };
   });
@@ -394,4 +410,106 @@ export interface ImportSummary {
 export function summarizeImport(rows: EmployeeImportRow[]): ImportSummary {
   const invalid = rows.filter((row) => row.errors.length > 0).length;
   return { total: rows.length, ready: rows.length - invalid, invalid };
+}
+
+/** Ringkasan kolom wajib yang datanya kurang/tidak valid di satu berkas unggahan. */
+export interface ImportFieldGap {
+  field: keyof EmployeeImportRowInput;
+  /** Nama kolom template (mis. "Email"). */
+  label: string;
+  /** Jumlah baris terdampak. */
+  count: number;
+  /** Nomor baris Excel yang bermasalah (dibatasi agar pesan tetap ringkas). */
+  rows: number[];
+  /** Pesan contoh untuk ditampilkan. */
+  message: string;
+  /** true = kolom wajib template (bukan sekadar nilai tidak valid). */
+  required: boolean;
+}
+
+export interface ImportGapReport {
+  /** true bila tidak ada kolom hilang dan semua baris valid. */
+  complete: boolean;
+  /** Kolom wajib yang tidak ada sama sekali di berkas. */
+  missingColumns: string[];
+  /** Masalah per kolom (kosong/tidak valid). */
+  fieldGaps: ImportFieldGap[];
+  /** Jumlah baris yang akan dilewati. */
+  invalidRows: number;
+  totalRows: number;
+  /** Kalimat ringkas siap tampil di kartu. */
+  headline: string;
+}
+
+const MAX_ROWS_PER_GAP = 8;
+
+/**
+ * Kumpulkan penyebab "data untuk membuat user kurang lengkap" dari hasil validasi:
+ * kolom wajib yang hilang, serta nilai wajib yang kosong/tidak valid per kolom.
+ *
+ * Dipakai dialog Impor Excel untuk menampilkan pesan spesifik (apa yang kurang)
+ * sekaligus meminta HRD mengirim ulang berkas yang sudah diperbaiki.
+ */
+export function summarizeImportGaps(
+  rows: EmployeeImportRow[],
+  missingHeaders: string[] = []
+): ImportGapReport {
+  const byField = new Map<keyof EmployeeImportRowInput, ImportFieldGap>();
+  for (const row of rows) {
+    for (const issue of row.issues ?? []) {
+      const column = EMPLOYEE_IMPORT_COLUMNS.find((item) => item.key === issue.field);
+      const current = byField.get(issue.field);
+      if (current) {
+        current.count += 1;
+        if (current.rows.length < MAX_ROWS_PER_GAP) current.rows.push(row.rowNumber);
+        continue;
+      }
+      byField.set(issue.field, {
+        field: issue.field,
+        label: column?.header ?? issue.field,
+        count: 1,
+        rows: [row.rowNumber],
+        message: issue.message,
+        required: column?.required ?? false,
+      });
+    }
+  }
+  const fieldGaps = Array.from(byField.values()).sort(
+    (a, b) => Number(b.required) - Number(a.required) || b.count - a.count
+  );
+  const invalidRows = rows.filter((row) => row.errors.length > 0).length;
+  const complete = missingHeaders.length === 0 && invalidRows === 0;
+
+  let headline = '';
+  if (missingHeaders.length > 0) {
+    headline = `Kolom wajib belum ada: ${missingHeaders.join(', ')}.`;
+  } else if (fieldGaps.length > 0) {
+    headline = `${invalidRows} dari ${rows.length} baris belum lengkap (${fieldGaps
+      .map((gap) => gap.label)
+      .join(', ')}).`;
+  }
+
+  return {
+    complete,
+    missingColumns: missingHeaders,
+    fieldGaps,
+    invalidRows,
+    totalRows: rows.length,
+    headline,
+  };
+}
+
+/** Pesan siap-kirim (dipakai di dialog/chat) untuk meminta berkas dikirim ulang. */
+export function buildMissingDataMessage(report: ImportGapReport): string {
+  if (report.complete) return 'Data karyawan sudah lengkap.';
+  const parts: string[] = ['Data untuk membuat user kurang lengkap.'];
+  if (report.missingColumns.length > 0) {
+    parts.push(`Kolom wajib yang belum ada: ${report.missingColumns.join(', ')}.`);
+  }
+  for (const gap of report.fieldGaps) {
+    const rowsText = gap.rows.length > 0 ? ` (baris ${gap.rows.join(', ')})` : '';
+    parts.push(`- ${gap.label}: ${gap.message}${rowsText}`);
+  }
+  parts.push('Silakan perbaiki berkasnya, lalu kirim ulang Excel-nya.');
+  return parts.join('\n');
 }

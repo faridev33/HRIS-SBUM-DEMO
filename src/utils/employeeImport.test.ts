@@ -13,6 +13,8 @@ import {
   parseImportRole,
   parseImportTable,
   summarizeImport,
+  summarizeImportGaps,
+  buildMissingDataMessage,
   type ImportContext,
 } from './employeeImport';
 
@@ -205,4 +207,68 @@ test('kata sandi awal: dibuat otomatis bila kosong, ditolak bila terlalu pendek'
   assert.equal(rows[2].passwordGenerated, false);
   assert.equal(rows[2].input.initialPassword, 'Rahasia12345');
   assert.deepEqual(rows[2].errors, []);
+});
+
+test('summarizeImportGaps: kolom wajib hilang → dilaporkan sebagai kekurangan', () => {
+  const parsed = parseImportTable([
+    ['Nama Lengkap', 'Jabatan'],
+    ['Budi Santoso', 'Staf Operasional'],
+  ]);
+  assert.deepEqual(parsed.missingHeaders, ['Email', 'Divisi']);
+
+  const report = summarizeImportGaps([], parsed.missingHeaders);
+  assert.equal(report.complete, false);
+  assert.deepEqual(report.missingColumns, ['Email', 'Divisi']);
+  assert.match(report.headline, /Kolom wajib belum ada: Email, Divisi/);
+  assert.deepEqual(report.fieldGaps, []);
+
+  const message = buildMissingDataMessage(report);
+  assert.match(message, /^Data untuk membuat user kurang lengkap\./);
+  assert.match(message, /Kolom wajib yang belum ada: Email, Divisi/);
+  assert.match(message, /kirim ulang Excel/i);
+});
+
+test('summarizeImportGaps: nilai wajib kosong/tidak valid dikelompokkan per kolom', () => {
+  const parsed = parseImportTable([
+    EMPLOYEE_IMPORT_HEADERS,
+    ['Budi Santoso', '', 'Operasional', 'Staf Operasional'],
+    ['Ani Wijaya', 'bukan-email', 'Divisi Antah', ''],
+    ['', 'ani@sbm.local', 'Security', 'Supervisor Security'],
+  ]);
+  const rows = buildEmployeeImportRows(parsed, CONTEXT);
+  const report = summarizeImportGaps(rows, parsed.missingHeaders);
+
+  assert.equal(report.complete, false);
+  assert.equal(report.totalRows, 3);
+  assert.equal(report.invalidRows, 3);
+  assert.deepEqual(report.missingColumns, []);
+  // kolom wajib diurutkan lebih dulu
+  const labels = report.fieldGaps.map((gap) => gap.label);
+  assert.ok(labels.includes('Email'));
+  assert.ok(labels.includes('Divisi'));
+  assert.ok(labels.includes('Jabatan'));
+  assert.ok(labels.includes('Nama Lengkap'));
+
+  const emailGap = report.fieldGaps.find((gap) => gap.label === 'Email');
+  assert.equal(emailGap?.count, 2, 'baris 2 (kosong) + baris 3 (format salah)');
+  assert.deepEqual(emailGap?.rows, [2, 3]);
+  assert.equal(emailGap?.required, true);
+
+  const message = buildMissingDataMessage(report);
+  assert.match(message, /Data untuk membuat user kurang lengkap/);
+  assert.match(message, /Email:/);
+  assert.match(message, /Divisi/);
+});
+
+test('summarizeImportGaps: berkas lengkap → tidak ada keluhan', () => {
+  const parsed = parseImportTable([
+    EMPLOYEE_IMPORT_HEADERS,
+    ['Budi Santoso', 'budi.baru@sbm.local', 'Operasional', 'Staf Operasional'],
+  ]);
+  const rows = buildEmployeeImportRows(parsed, CONTEXT);
+  const report = summarizeImportGaps(rows, parsed.missingHeaders);
+  assert.equal(report.complete, true);
+  assert.deepEqual(report.fieldGaps, []);
+  assert.equal(report.headline, '');
+  assert.equal(buildMissingDataMessage(report), 'Data karyawan sudah lengkap.');
 });
