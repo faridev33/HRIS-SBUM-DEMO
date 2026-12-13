@@ -1,0 +1,33 @@
+# Changelog
+
+Semua perubahan penting pada aplikasi Presensi SBM (Demo) dicatat di berkas ini.
+Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi
+mengikuti [Semantic Versioning](https://semver.org/lang/id/).
+
+Nomor versi di sini **harus sama** dengan `APP_VERSION` di `src/utils/appVersion.ts`
+(ditampilkan di login, Pengaturan, dan footer) serta `version` di `package.json`.
+
+Alur rilis dan rollback: lihat [MANUAL-VERSI-DAN-ROLLBACK.md](MANUAL-VERSI-DAN-ROLLBACK.md).
+
+## [Belum dirilis]
+
+- Belum ada perubahan setelah basis versi 1.0.0.
+
+## [1.0.0] - 2026-12-13
+
+Rilis basis (baseline pertama yang diberi tag). Isi:
+
+- Presensi GPS + radius lokasi, kamera live ber-watermark, QR pos/area, bantu presensi,
+  dan validasi absensi oleh supervisor/HRD.
+- Jadwal & shift: template shift, jadwal per divisi, kalender, jam operasional,
+  izin tukar shift.
+- Pengajuan izin/cuti dan lembur dengan persetujuan berjenjang.
+- Data karyawan: profil, unggah & validasi KTP/KK, kontrak (PKWT/PKO/PKWTT),
+  invoice klien, panduan keluar/nonaktif.
+- Payroll: slip gaji per periode, THR/bonus, potongan BPJS & PPh 21, Kertas Kerja
+  PPh 21 (rekap bulanan dan setahun), ekspor Excel/CSV dengan cek-list kolom.
+- Bukti transfer gaji dengan snapshot nominal/rekening dan riwayat audit.
+- Tiga peran (HRD/Admin, Supervisor, Karyawan) ditegakkan RLS Supabase.
+- Mode gelap/terang, notifikasi & daftar tugas, PWA + Web Push, telemetry penggunaan,
+  dashboard monitoring 50 pengguna demo.
+- Halaman demo: 50 akun siap pakai (HRD 4, Supervisor 6, Karyawan 40).

@@ -14,7 +14,10 @@
     "demo:sql": "node scripts/generate-demo-sql.mjs",
     "demo:check": "node scripts/verify-demo-sql.mjs",
     "push:check": "npx -y deno@2 check supabase/functions/_shared/webpush.ts supabase/functions/send-push/index.ts scripts/verify-send-push.ts && npx -y deno@2 run --allow-env --allow-import scripts/verify-send-push.ts",
-    "vapid:generate": "node scripts/generate-vapid-keys.mjs"
+    "vapid:generate": "node scripts/generate-vapid-keys.mjs",
+    "versi": "node scripts/rilis.mjs status",
+    "rilis": "node scripts/rilis.mjs rilis",
+    "rollback": "node scripts/rilis.mjs rollback"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.2",
