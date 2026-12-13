@@ -16,6 +16,7 @@ import {
   User,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
+import { MarkdownView } from '../../shared/MarkdownView';
 import type { AttendanceRecord, Employee, LeaveRequest, OvertimeRequest } from '../../types/hris';
 import { loadAiConfig, loadProbeCache, isProbeCacheFresh, probeAiBase, saveProbeCache, type AiConfig, type AiProbeResult } from '../../utils/aiConfig';
 import { requestAiChat, type AiChatMessage } from '../../utils/aiClient';
@@ -455,13 +456,13 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
                     </span>
                   )}
                   <div
-                    className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap ${
+                    className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${
                       isUser
-                        ? 'bg-[#0B2453] text-white'
+                        ? 'bg-[#0B2453] text-white whitespace-pre-wrap'
                         : 'bg-[#F4F7FB] text-slate-800 border border-slate-200'
                     }`}
                   >
-                    {message.content}
+                    {isUser ? message.content : <MarkdownView content={message.content} />}
                     <span
                       className={`mt-1 block text-[10px] font-semibold ${isUser ? 'text-white/60' : 'text-slate-400'}`}
                     >

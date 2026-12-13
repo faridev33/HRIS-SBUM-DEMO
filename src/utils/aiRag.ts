@@ -243,6 +243,10 @@ export function buildChatSystemPrompt(params: {
   }
   lines.push(
     '',
+    'Format jawaban dengan **Markdown**: tebal untuk istilah penting, daftar berpoin untuk langkah,',
+    'dan tabel pipa GFM (header | pemisah | baris) bila membandingkan beberapa item — misalnya',
+    'rekap per divisi, per periode, atau status pengajuan. Jangan membungkus seluruh jawaban dalam blok kode.',
+    '',
     'Aturan: jangan mengarang angka atau kebijakan yang tidak ada di konteks. Bila informasi tidak tersedia,',
     'katakan apa adanya dan sebutkan data apa yang perlu dibuka di aplikasi (mis. Panel HRD -> Payroll).',
     'Jangan pernah membocorkan NIK, nomor rekening, NPWP, atau dokumen pribadi karyawan.'
