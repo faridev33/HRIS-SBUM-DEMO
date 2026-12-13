@@ -17,7 +17,6 @@ import {
   Sparkles,
   Trash2,
   User,
-  UserPlus,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import { MarkdownView } from '../../shared/MarkdownView';
@@ -143,6 +142,9 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
   const [docError, setDocError] = useState<string | null>(null);
   const [docPreview, setDocPreview] = useState<{ name: string; markdown: string } | null>(null);
   const docInputRef = useRef<HTMLInputElement | null>(null);
+  /** Tinggi kartu chat dihitung agar kolom input selalu menempel di dasar layar. */
+  const chatSectionRef = useRef<HTMLElement | null>(null);
+  const [chatHeight, setChatHeight] = useState<number | null>(null);
   const [ragQuery, setRagQuery] = useState('');
   const [ragPreview, setRagPreview] = useState<ScoredChunk[] | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -188,6 +190,56 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
     const node = scrollRef.current;
     if (node) node.scrollTop = node.scrollHeight;
   }, [activeSession?.messages.length, busy, subTab]);
+
+  // Ukur sisa ruang di bawah header → kartu chat mengisi tepat sampai dasar
+  // layar (dikurangi navbar bawah di mobile), sehingga kolom input selalu
+  // terlihat seperti di ChatGPT/Gemini.
+  useEffect(() => {
+    if (subTab !== 'chat') {
+      setChatHeight(null);
+      return;
+    }
+    const measure = () => {
+      const node = chatSectionRef.current;
+      if (!node) return;
+      const top = node.getBoundingClientRect().top;
+      const bottomNav = document.querySelector('nav[aria-label="Navigasi bawah"]');
+      const navHeight = bottomNav ? bottomNav.getBoundingClientRect().height : 0;
+      const available = window.innerHeight - top - navHeight - 12;
+      // Lantai 240px: pada layar pendek pun kolom input tetap terlihat penuh.
+      setChatHeight(Math.max(240, Math.round(available)));
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    window.addEventListener('scroll', measure, { passive: true });
+    window.visualViewport?.addEventListener('resize', measure);
+    // ResizeObserver menangkap perubahan tinggi viewport yang tidak memicu event
+    // resize (devtools, rotasi, emulasi perangkat), sedangkan beberapa frame
+    // pertama + satu interval singkat menangani tata letak responsif yang baru
+    // selesai setelah render (mis. header mobile yang lebih tinggi).
+    const observer =
+      typeof ResizeObserver === 'function' ? new ResizeObserver(() => measure()) : null;
+    if (observer) observer.observe(document.documentElement);
+    let frames = 0;
+    let raf = 0;
+    const tick = () => {
+      measure();
+      frames += 1;
+      if (frames < 6) raf = window.requestAnimationFrame(tick);
+    };
+    raf = window.requestAnimationFrame(tick);
+    const interval = window.setInterval(measure, 400);
+    const stopInterval = window.setTimeout(() => window.clearInterval(interval), 3000);
+    return () => {
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('scroll', measure);
+      window.visualViewport?.removeEventListener('resize', measure);
+      observer?.disconnect();
+      window.cancelAnimationFrame(raf);
+      window.clearInterval(interval);
+      window.clearTimeout(stopInterval);
+    };
+  }, [subTab]);
 
   const persist = (next: ChatSession[]) => {
     const saved = saveChatSessions(next);
@@ -612,9 +664,11 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
       {subTab === 'chat' && (
         <section
           aria-label="Percakapan dengan asisten AI"
-          className="rounded-3xl border border-slate-200/80 bg-white shadow-xs overflow-hidden"
+          ref={chatSectionRef}
+          style={chatHeight ? { height: `${chatHeight}px` } : undefined}
+          className="rounded-3xl border border-slate-200/80 bg-white shadow-xs overflow-hidden flex flex-col min-h-[240px]"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-4 py-3">
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-4 py-3">
             <div className="min-w-0">
               <p className="text-xs font-extrabold text-[#0B2453] truncate">
                 {activeSession ? activeSession.title : 'Percakapan baru'}
@@ -648,7 +702,7 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
           </div>
 
           {showRetrieval && retrievalBadge && (
-            <div className="border-b border-slate-200/80 bg-[#FFFBEB] px-4 py-3 space-y-1">
+            <div className="shrink-0 border-b border-slate-200/80 bg-[#FFFBEB] px-4 py-3 space-y-1">
               <p className="text-[11px] font-extrabold text-[#0B2453]">
                 Konteks histori yang dikirim ke model untuk pertanyaan terakhir
               </p>
@@ -669,49 +723,8 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
             </div>
           )}
 
-          <div ref={scrollRef} className="max-h-[52vh] min-h-[240px] overflow-y-auto overscroll-contain px-4 py-4 space-y-3">
-            {messages.length === 0 && (
-              <div className="space-y-3">
-                <p className="text-xs text-slate-600">
-                  Tanyakan apa pun seputar HRIS: rekap kehadiran, alur persetujuan, persiapan payroll, atau
-                  kebijakan internal. Jawaban memakai ringkasan data HRIS dan histori percakapan yang relevan.
-                </p>
-                <div className="rounded-2xl border border-[#C69214]/40 bg-[#FFFBEB] px-3 py-2.5 space-y-2">
-                  <p className="text-[11px] font-extrabold text-[#0B2453] inline-flex items-center gap-1.5">
-                    <UserPlus className="w-3.5 h-3.5 text-[#C69214]" />
-                    Tambah / buat akun karyawan
-                  </p>
-                  <p className="text-[11px] leading-relaxed text-slate-600">
-                    Tulis <strong>&ldquo;buatkan user&rdquo;</strong> — asisten akan menanyakan siapa orangnya,
-                    apakah dia <strong>HRD/Admin</strong> atau karyawan divisi lain, lalu meminta data wajib
-                    (nama lengkap, email, divisi, jabatan). Boleh juga langsung dengan format{' '}
-                    <code className="rounded bg-white px-1">Nama | email | Divisi | Jabatan</code> satu baris per
-                    karyawan.
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void sendMessage('Buatkan user baru')}
-                      className="h-9 px-3 rounded-xl bg-[#C69214] hover:bg-[#b18212] text-[#0B2453] text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <UserPlus className="w-3.5 h-3.5" />
-                      Buat akun karyawan
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setInput(
-                          'Tambah karyawan:\nBudi Santoso | budi.santoso@sbm.local | Operasional | Staf Operasional'
-                        )
-                      }
-                      className="h-9 px-3 rounded-xl border border-[#0B2453]/25 bg-white hover:bg-[#EAF2FD] text-[#0B2453] text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      Isi contoh format
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
+          <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-4 space-y-3">
+            
 
             {messages.map((message) => {
               const isUser = message.role === 'user';
@@ -805,14 +818,14 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
           </div>
 
           {error && (
-            <p className="mx-4 mb-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-700">
+            <p className="shrink-0 mx-4 mb-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-700">
               {error}
               {!baseOk && ' Buka Pengaturan -> Asisten AI untuk memeriksa base, kunci API, dan model.'}
             </p>
           )}
 
           {(pendingDocs.length > 0 || docBusy || docError) && (
-            <div className="border-t border-slate-200/80 px-4 pt-3 space-y-1.5">
+            <div className="shrink-0 border-t border-slate-200/80 px-4 pt-3 space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
                 {pendingDocs.map((document) => (
                   <span
@@ -868,7 +881,7 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
           )}
 
           <form
-            className="border-t border-slate-200/80 px-4 py-3 flex items-end gap-2"
+            className="shrink-0 border-t border-slate-200/80 px-4 py-3 flex items-end gap-2"
             onSubmit={(event) => {
               event.preventDefault();
               void sendMessage(input);
