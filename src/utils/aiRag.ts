@@ -8,6 +8,7 @@
  * yang benar-benar dipakai untuk menjawab.
  */
 
+import { normalizeCustomTable, type ExportFormat } from './aiExport';
 import type { KeyValueStore } from './aiConfig';
 
 export type ChatRole = 'user' | 'assistant';
@@ -47,7 +48,7 @@ export interface ChatMessageActionResult {
   message: string;
 }
 
-export interface ChatMessageAction {
+export interface ChatEmployeeAction {
   kind: 'create_employees';
   /** Nilai mentah per calon karyawan (divalidasi ulang saat kartu dirender). */
   drafts: Array<Record<string, unknown>>;
@@ -58,6 +59,33 @@ export interface ChatMessageAction {
   state: 'collecting' | 'pending' | 'done' | 'cancelled';
   results?: ChatMessageActionResult[];
 }
+
+/**
+ * Permintaan ekspor data karyawan. Barisnya dibangun aplikasi dari data HRIS asli
+ * (model tidak menuliskan nama/gaji), jadi angka di kartu selalu sesuai database.
+ */
+export interface ChatExportEmployeesAction {
+  kind: 'export_employees';
+  state: 'ready' | 'done';
+  division?: string;
+  onlyActive: boolean;
+  format?: ExportFormat;
+}
+
+/** Tabel hasil ketikan pengguna yang dirapikan model menjadi siap unduh. */
+export interface ChatExportTableAction {
+  kind: 'export_table';
+  state: 'ready' | 'done';
+  title: string;
+  headers: string[];
+  rows: string[][];
+  format?: ExportFormat;
+}
+
+export type ChatMessageAction =
+  | ChatEmployeeAction
+  | ChatExportEmployeesAction
+  | ChatExportTableAction;
 
 export interface ChatSession {
   id: string;
@@ -300,6 +328,20 @@ export function buildChatSystemPrompt(params: {
     'Aturan aksi: blok ini hanya usulan — HRD masih harus menekan tombol konfirmasi di aplikasi, jadi jangan katakan',
     '"sudah dibuat" sebelum dikonfirmasi. Jangan menyertakan NIK, kata sandi, atau nomor rekening di blok tersebut.',
     '',
+    'KEMAMPUAN AKSI — ekspor berkas (Excel/CSV/Markdown):',
+    'Bila pengguna minta data karyawan dijadikan berkas, JANGAN menuliskan baris nama/email/gaji sendiri dan jangan bilang',
+    'data tidak tersedia. Akhiri jawaban dengan SATU blok kode JSON yang meminta aplikasi menyiapkan berkasnya dari database:',
+    '```json',
+    '{"action":"export_employees","division":"Security","onlyActive":true,"format":"xlsx"}',
+    '```',
+    'Keterangan: `division` boleh dihilangkan untuk semua divisi; `onlyActive` true = hanya karyawan aktif;',
+    '`format` = xlsx | csv | md. Aplikasi yang menyusun barisnya, lalu HRD menekan tombol unduh.',
+    'Bila pengguna MENEMPEL datanya sendiri (rekap manual, daftar nama, tabel), rapikan menjadi tabel dan akhiri dengan:',
+    '```json',
+    '{"action":"export_table","title":"Rekap Karyawan Baru","columns":["Nama","Email","Divisi"],"rows":[["Budi","budi@sbm.local","Operasional"]]}',
+    '```',
+    'Isi `rows` hanya dari data yang benar-benar diberikan pengguna — jangan menambah baris karangan.',
+    '',
     'Aturan: jangan mengarang angka atau kebijakan yang tidak ada di konteks. Bila informasi tidak tersedia,',
     'katakan apa adanya dan sebutkan data apa yang perlu dibuka di aplikasi (mis. Panel HRD -> Payroll).',
     'Jangan pernah membocorkan NIK, nomor rekening, NPWP, atau dokumen pribadi karyawan.'
@@ -380,7 +422,49 @@ function parseStoredDocuments(raw: unknown): { documents?: ChatDocument[] } | nu
 /** Baca aksi tersimpan dengan aman (histori lama tidak memuat `action`). */
 function parseStoredAction(raw: unknown): { action?: ChatMessageAction } | null {
   if (!raw || typeof raw !== 'object') return null;
-  const candidate = raw as Partial<ChatMessageAction>;
+  const candidate = raw as Record<string, unknown>;
+
+  if (candidate.kind === 'export_employees') {
+    const division = typeof candidate.division === 'string' ? candidate.division.trim() : '';
+    const format =
+      candidate.format === 'csv' || candidate.format === 'md' || candidate.format === 'xlsx'
+        ? candidate.format
+        : undefined;
+    return {
+      action: {
+        kind: 'export_employees',
+        state: candidate.state === 'done' ? 'done' : 'ready',
+        onlyActive: candidate.onlyActive !== false,
+        ...(division ? { division } : {}),
+        ...(format ? { format } : {}),
+      },
+    };
+  }
+
+  if (candidate.kind === 'export_table') {
+    const table = normalizeCustomTable({
+      title: candidate.title,
+      columns: candidate.columns,
+      headers: candidate.headers,
+      rows: candidate.rows,
+    });
+    if (!table) return null;
+    const format =
+      candidate.format === 'csv' || candidate.format === 'md' || candidate.format === 'xlsx'
+        ? candidate.format
+        : undefined;
+    return {
+      action: {
+        kind: 'export_table',
+        state: candidate.state === 'done' ? 'done' : 'ready',
+        title: table.title,
+        headers: table.headers,
+        rows: table.rows,
+        ...(format ? { format } : {}),
+      },
+    };
+  }
+
   if (candidate.kind !== 'create_employees' || !Array.isArray(candidate.drafts)) return null;
   const drafts = candidate.drafts.filter(
     (draft): draft is Record<string, unknown> => !!draft && typeof draft === 'object'

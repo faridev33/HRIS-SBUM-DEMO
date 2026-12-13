@@ -20,6 +20,7 @@ import {
   type EmployeeImportRow,
   type ImportContext,
 } from './employeeImport';
+import { normalizeCustomTable, type ExportFormat } from './aiExport';
 
 /** Nilai mentah satu karyawan calon, apa adanya dari model / format cepat. */
 export type DraftValues = Record<string, unknown>;
@@ -180,6 +181,90 @@ export function buildActionRows(
 ): EmployeeImportRow[] {
   const rows = drafts.map((values, index) => ({ rowNumber: index + 1, values }));
   return buildEmployeeImportRows({ missingHeaders: [], rows, mappedColumns: 0 }, context);
+}
+
+/** Permintaan ekspor berkas yang dikirim model lewat blok JSON. */
+export type ExportRequest =
+  | {
+      kind: 'employees';
+      division?: string;
+      onlyActive: boolean;
+      format?: ExportFormat;
+    }
+  | {
+      kind: 'table';
+      title: string;
+      headers: string[];
+      rows: string[][];
+      format?: ExportFormat;
+    };
+
+export interface ParsedExportReply {
+  /** Jawaban model tanpa blok ekspor. */
+  text: string;
+  exports: ExportRequest[];
+}
+
+function asFormat(value: unknown): ExportFormat | undefined {
+  return value === 'csv' || value === 'md' || value === 'xlsx' ? value : undefined;
+}
+
+/**
+ * Ambil blok `export_employees` / `export_table` dari jawaban model.
+ * Blok aksi lain (mis. `create_employees`) dibiarkan untuk `extractActionBlocks`.
+ */
+export function extractExportBlocks(reply: string): ParsedExportReply {
+  const exports: ExportRequest[] = [];
+  const kept: string[] = [];
+  const source = reply ?? '';
+  let cursor = 0;
+
+  ACTION_FENCE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = ACTION_FENCE.exec(source)) !== null) {
+    const body = (match[1] ?? '').trim();
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      parsed = null;
+    }
+    if (!parsed || typeof parsed !== 'object') continue;
+    const candidate = parsed as Record<string, unknown>;
+
+    if (candidate.action === 'export_employees') {
+      const division = typeof candidate.division === 'string' ? candidate.division.trim() : '';
+      exports.push({
+        kind: 'employees',
+        onlyActive: candidate.onlyActive !== false,
+        ...(division ? { division } : {}),
+        ...(asFormat(candidate.format) ? { format: asFormat(candidate.format) } : {}),
+      });
+    } else if (candidate.action === 'export_table') {
+      const table = normalizeCustomTable({
+        title: candidate.title,
+        columns: candidate.columns,
+        headers: candidate.headers,
+        rows: candidate.rows,
+      });
+      if (!table) continue;
+      exports.push({
+        kind: 'table',
+        title: table.title,
+        headers: table.headers,
+        rows: table.rows,
+        ...(asFormat(candidate.format) ? { format: asFormat(candidate.format) } : {}),
+      });
+    } else {
+      continue;
+    }
+
+    kept.push(source.slice(cursor, match.index));
+    cursor = match.index + match[0].length;
+  }
+  kept.push(source.slice(cursor));
+  const text = kept.join('').replace(/\n{3,}/g, '\n\n').trim();
+  return { text: exports.length > 0 ? text : source, exports };
 }
 
 /** Ringkasan singkat untuk judul kartu aksi. */

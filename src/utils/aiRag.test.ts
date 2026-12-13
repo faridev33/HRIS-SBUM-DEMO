@@ -168,10 +168,17 @@ test('aksi chat (kartu buat akun) ikut tersimpan dan terbaca kembali', () => {
   saveChatSessions([withAction], store);
   const loaded = loadChatSessions(store);
   assert.equal(loaded.length, 1);
-  assert.equal(loaded[0].messages[0].action?.state, 'collecting');
-  assert.deepEqual(loaded[0].messages[0].action?.drafts, []);
-  assert.equal(loaded[0].messages[1].action?.state, 'done');
-  assert.equal(loaded[0].messages[1].action?.results?.[0].message, 'Akun dibuat. Kata sandi awal: Rahasia12345');
+  const firstAction = loaded[0].messages[0].action;
+  const secondAction = loaded[0].messages[1].action;
+  assert.equal(firstAction?.kind, 'create_employees');
+  assert.equal(secondAction?.kind, 'create_employees');
+  if (firstAction?.kind !== 'create_employees' || secondAction?.kind !== 'create_employees') {
+    throw new Error('aksi tersimpan harus berjenis create_employees');
+  }
+  assert.equal(firstAction.state, 'collecting');
+  assert.deepEqual(firstAction.drafts, []);
+  assert.equal(secondAction.state, 'done');
+  assert.equal(secondAction.results?.[0].message, 'Akun dibuat. Kata sandi awal: Rahasia12345');
 
   // aksi rusak tidak boleh menghilangkan pesannya
   store.setItem(

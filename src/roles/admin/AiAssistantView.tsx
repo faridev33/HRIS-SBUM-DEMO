@@ -21,6 +21,22 @@ import {
 import { useHris } from '../../context/HrisContext';
 import { MarkdownView } from '../../shared/MarkdownView';
 import { AiEmployeeActionCard } from './AiEmployeeActionCard';
+import { AiExportCard } from './AiExportCard';
+import {
+  buildEmployeeTable,
+  buildTableFromPastedRows,
+  detectEmployeeExportIntent,
+  detectExportFormat,
+  exportFileName,
+  looksLikePastedRows,
+  tableToCsv,
+  tableToMarkdown,
+  wantsFileExport,
+  type ExportEmployee,
+  type ExportFormat,
+} from '../../utils/aiExport';
+import { downloadSpreadsheet } from '../../utils/xlsxIo';
+import { downloadTextFile } from '../../utils/exportUtils';
 import {
   DOCUMENT_ACCEPT,
   MAX_DOCUMENT_LABEL,
@@ -43,6 +59,8 @@ import {
   saveChatSessions,
   scoreChunks,
   trimSessions,
+  type ChatExportEmployeesAction,
+  type ChatExportTableAction,
   type ChatMessageAction,
   type ChatSession,
   type ScoredChunk,
@@ -50,11 +68,29 @@ import {
 import {
   buildActionRows,
   extractActionBlocks,
+  extractExportBlocks,
   hasCreateEmployeeIntent,
   parseQuickEmployeeLines,
   summarizeActionRows,
 } from '../../utils/aiActions';
 import type { EmployeeImportRow } from '../../utils/employeeImport';
+
+/** Ambil hanya kolom yang aman diekspor (tanpa NIK, rekening, atau gaji). */
+function toExportEmployee(employee: Employee): ExportEmployee {
+  return {
+    uid: employee.uid,
+    nik: employee.nik,
+    name: employee.name,
+    email: employee.email,
+    division: employee.division,
+    position: employee.position,
+    role: employee.role,
+    active: employee.active,
+    attendanceExempt: employee.attendanceExempt === true,
+    joinDate: employee.joinDate,
+    shiftCode: employee.shiftCode,
+  };
+}
 
 interface AiAssistantViewProps {
   /** Membuka Pengaturan (bagian Asisten AI) dari panel AI. */
@@ -325,6 +361,80 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
     );
     setRetrievalBadge({ query: text, chunks: retrieval.chunks });
 
+    // Pengguna menempel barisnya sendiri (mis. hasil salin dari Excel) lalu minta
+    // berkas → tabel diekspor apa adanya, bukan diambil dari database.
+    if (looksLikePastedRows(text) && wantsFileExport(text)) {
+      const pastedTable = buildTableFromPastedRows(text);
+      if (pastedTable) {
+        const pastedNow = new Date().toISOString();
+        const pastedSession: ChatSession = {
+          ...nextSession,
+          updatedAt: pastedNow,
+          messages: [
+            ...nextSession.messages,
+            {
+              id: createId('msg'),
+              role: 'assistant',
+              content: `Siap. Saya rapikan **${pastedTable.rows.length} baris** data yang Anda kirim menjadi tabel ${pastedTable.headers.length} kolom — pilih format unduhan di kartu bawah.`,
+              createdAt: pastedNow,
+              action: {
+                kind: 'export_table',
+                state: 'ready',
+                title: pastedTable.title,
+                headers: pastedTable.headers,
+                rows: pastedTable.rows,
+                format: detectExportFormat(text),
+              },
+            },
+          ],
+        };
+        persist(upsertSession(withUser, pastedSession));
+        setBusy(false);
+        return;
+      }
+    }
+
+    // Niat ekspor berkas ditangani deterministik: baris dibangun aplikasi dari data
+    // HRIS asli, jadi model tidak pernah mengarang nama/divisi karyawan.
+    const exportIntent = detectEmployeeExportIntent(text, divisions);
+    if (exportIntent) {
+      const exportNow = new Date().toISOString();
+      const table = buildEmployeeTable(employees.map(toExportEmployee), {
+        ...(exportIntent.division ? { division: exportIntent.division } : {}),
+        onlyActive: exportIntent.onlyActive,
+      });
+      const scope = `${exportIntent.division ? `divisi ${exportIntent.division}` : 'semua divisi'} · ${
+        exportIntent.onlyActive ? 'hanya karyawan aktif' : 'termasuk nonaktif'
+      }`;
+      const content =
+        table.rows.length > 0
+          ? `Siap. Saya siapkan **${table.rows.length} baris** data karyawan (${scope}) langsung dari database HRIS. Pilih format unduhan di kartu bawah — tidak ada data yang dikirim keluar perangkat ini.`
+          : `Tidak ada karyawan yang cocok untuk ${scope}. Coba sebut divisi lain, atau minta sertakan karyawan nonaktif.`;
+      const exportSession: ChatSession = {
+        ...nextSession,
+        updatedAt: exportNow,
+        messages: [
+          ...nextSession.messages,
+          {
+            id: createId('msg'),
+            role: 'assistant',
+            content,
+            createdAt: exportNow,
+            action: {
+              kind: 'export_employees',
+              state: 'ready',
+              onlyActive: exportIntent.onlyActive,
+              format: exportIntent.format,
+              ...(exportIntent.division ? { division: exportIntent.division } : {}),
+            },
+          },
+        ],
+      };
+      persist(upsertSession(withUser, exportSession));
+      setBusy(false);
+      return;
+    }
+
     // Niat membuat akun ditangani deterministik (tanpa memanggil model):
     // - data lengkap  -> kartu konfirmasi
     // - data kurang   -> formulir singkat yang menanyakan data wajib
@@ -402,6 +512,10 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
       // Model boleh MENGAJUKAN pembuatan karyawan lewat blok JSON; kartu konfirmasi
       // yang menjalankan, sehingga model tidak pernah menulis ke database sendiri.
       const parsed = extractActionBlocks(result.content);
+      // Blok `export_employees` / `export_table` → kartu unduhan (baris karyawan tetap
+      // diambil dari database, bukan dari tulisan model).
+      const exportParsed = extractExportBlocks(parsed.text);
+      const exportRequest = exportParsed.exports[0];
       const doneNow = new Date().toISOString();
       const done: ChatSession = {
         ...nextSession,
@@ -411,17 +525,40 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
           {
             id: createId('msg'),
             role: 'assistant',
-            content: parsed.text || result.content,
+            content:
+              exportParsed.text ||
+              (exportRequest ? 'Siap, berkasnya sudah saya susun. Pilih format unduhan di kartu bawah.' : '') ||
+              result.content,
             createdAt: doneNow,
-            ...(parsed.drafts.length > 0
+            ...(exportRequest
               ? {
-                  action: {
-                    kind: 'create_employees' as const,
-                    drafts: parsed.drafts,
-                    state: 'pending' as const,
-                  },
+                  action:
+                    exportRequest.kind === 'employees'
+                      ? {
+                          kind: 'export_employees' as const,
+                          state: 'ready' as const,
+                          onlyActive: exportRequest.onlyActive,
+                          ...(exportRequest.division ? { division: exportRequest.division } : {}),
+                          ...(exportRequest.format ? { format: exportRequest.format } : {}),
+                        }
+                      : {
+                          kind: 'export_table' as const,
+                          state: 'ready' as const,
+                          title: exportRequest.title,
+                          headers: exportRequest.headers,
+                          rows: exportRequest.rows,
+                          ...(exportRequest.format ? { format: exportRequest.format } : {}),
+                        },
                 }
-              : {}),
+              : parsed.drafts.length > 0
+                ? {
+                    action: {
+                      kind: 'create_employees' as const,
+                      drafts: parsed.drafts,
+                      state: 'pending' as const,
+                    },
+                  }
+                : {}),
           },
         ],
       };
@@ -432,6 +569,82 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
     } finally {
       setBusy(false);
     }
+  };
+
+  /**
+   * Baris untuk kartu unduhan: karyawan diambil dari database (bukan tulisan model),
+   * sedangkan `export_table` memakai tabel yang disusun dari data pengguna.
+   */
+  const exportTableFor = (
+    action: ChatMessageAction
+  ): { headers: string[]; rows: string[][]; note: string } => {
+    if (action.kind === 'create_employees') {
+      return { headers: [], rows: [], note: '' };
+    }
+    if (action.kind === 'export_table') {
+      return {
+        headers: action.headers,
+        rows: action.rows,
+        note: 'dari data yang Anda berikan di chat',
+      };
+    }
+    const table = buildEmployeeTable(employees.map(toExportEmployee), {
+      ...(action.division ? { division: action.division } : {}),
+      onlyActive: action.onlyActive,
+    });
+    return {
+      headers: table.headers,
+      rows: table.rows,
+      note: `${action.division ? `divisi ${action.division}` : 'semua divisi'} · ${
+        action.onlyActive ? 'karyawan aktif' : 'termasuk nonaktif'
+      }`,
+    };
+  };
+
+  /** Buat & unduh berkas (Excel/CSV/Markdown) lalu tandai kartu sudah diunduh. */
+  const downloadExport = async (
+    sessionId: string,
+    messageId: string,
+    action: ChatExportEmployeesAction | ChatExportTableAction,
+    format: ExportFormat
+  ) => {
+    const { headers, rows } = exportTableFor(action);
+    if (rows.length === 0) return;
+    const base = action.kind === 'export_table' ? action.title : 'data-karyawan';
+    const filename = exportFileName(base, format, wibNow.isoDate);
+    try {
+      if (format === 'xlsx') {
+        await downloadSpreadsheet(filename, [{ name: 'Data', rows: [headers, ...rows] }]);
+      } else if (format === 'csv') {
+        downloadTextFile(filename, tableToCsv(headers, rows), 'text/csv;charset=utf-8');
+      } else {
+        downloadTextFile(filename, tableToMarkdown(headers, rows), 'text/markdown;charset=utf-8');
+      }
+    } catch (downloadError) {
+      setError(
+        downloadError instanceof Error
+          ? `Gagal membuat berkas: ${downloadError.message}`
+          : 'Gagal membuat berkas unduhan.'
+      );
+      return;
+    }
+    persist(
+      sessions.map((session) =>
+        session.id !== sessionId
+          ? session
+          : {
+              ...session,
+              messages: session.messages.map((message) => {
+                if (message.id !== messageId || !message.action) return message;
+                if (message.action.kind === 'create_employees') return message;
+                return {
+                  ...message,
+                  action: { ...message.action, state: 'done' as const },
+                };
+              }),
+            }
+      )
+    );
   };
 
   /** Jalankan usulan aksi: buat akun lewat alur yang sama dengan Input Karyawan Baru. */
@@ -510,11 +723,10 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
       upsertSession(sessions, {
         ...session,
         updatedAt: new Date().toISOString(),
-        messages: session.messages.map((item) =>
-          item.id === messageId && item.action
-            ? { ...item, action: { ...item.action, drafts: [draft], state: 'pending' as const } }
-            : item
-        ),
+        messages: session.messages.map((item) => {
+          if (item.id !== messageId || item.action?.kind !== 'create_employees') return item;
+          return { ...item, action: { ...item.action, drafts: [draft], state: 'pending' as const } };
+        }),
       })
     );
   };
@@ -526,11 +738,10 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
       upsertSession(sessions, {
         ...session,
         updatedAt: new Date().toISOString(),
-        messages: session.messages.map((item) =>
-          item.id === messageId && item.action
-            ? { ...item, action: { ...item.action, state: 'cancelled' as const } }
-            : item
-        ),
+        messages: session.messages.map((item) => {
+          if (item.id !== messageId || item.action?.kind !== 'create_employees') return item;
+          return { ...item, action: { ...item.action, state: 'cancelled' as const } };
+        }),
       })
     );
   };
@@ -772,7 +983,7 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
                         ))}
                       </div>
                     )}
-                    {message.action && activeSession && (
+                    {message.action?.kind === 'create_employees' && activeSession && (
                       <AiEmployeeActionCard
                         action={message.action}
                         rows={buildActionRows(message.action.drafts, {
@@ -789,6 +1000,24 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
                         }
                       />
                     )}
+                    {(() => {
+                      const action = message.action;
+                      if (!action || action.kind === 'create_employees') return null;
+                      return (
+                        <AiExportCard
+                          action={action}
+                          {...exportTableFor(action)}
+                          onDownload={(format) =>
+                            void downloadExport(
+                              activeSession?.id ?? message.id,
+                              message.id,
+                              action,
+                              format
+                            )
+                          }
+                        />
+                      );
+                    })()}
                     <span
                       className={`mt-1 block text-[10px] font-semibold ${isUser ? 'text-white/60' : 'text-slate-400'}`}
                     >
