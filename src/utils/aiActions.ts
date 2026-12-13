@@ -276,3 +276,53 @@ export function summarizeActionRows(rows: EmployeeImportRow[]): {
   const invalid = rows.filter((row) => row.errors.length > 0).length;
   return { total: rows.length, ready: rows.length - invalid, invalid };
 }
+
+export interface ScheduleRequest {
+  division: string;
+  startDate: string;
+  endDate: string;
+}
+
+export interface ParsedScheduleReply {
+  text: string;
+  schedules: ScheduleRequest[];
+}
+
+/**
+ * Ambil blok `schedule_plan` dari jawaban model.
+ * Model hanya menyebut divisi + rentang tanggal; baris jadwal dihitung aplikasi.
+ */
+export function extractScheduleBlocks(reply: string): ParsedScheduleReply {
+  const schedules: ScheduleRequest[] = [];
+  const kept: string[] = [];
+  const source = reply ?? '';
+  let cursor = 0;
+
+  ACTION_FENCE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = ACTION_FENCE.exec(source)) !== null) {
+    const body = (match[1] ?? '').trim();
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      parsed = null;
+    }
+    if (!parsed || typeof parsed !== 'object') continue;
+    const candidate = parsed as Record<string, unknown>;
+    if (candidate.action !== 'schedule_plan') continue;
+
+    const division = typeof candidate.division === 'string' ? candidate.division.trim() : '';
+    const startDate = typeof candidate.startDate === 'string' ? candidate.startDate.trim() : '';
+    const endDate = typeof candidate.endDate === 'string' ? candidate.endDate.trim() : '';
+    if (!division || !/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+      continue;
+    }
+    schedules.push({ division, startDate, endDate });
+    kept.push(source.slice(cursor, match.index));
+    cursor = match.index + match[0].length;
+  }
+  kept.push(source.slice(cursor));
+  const text = kept.join('').replace(/\n{3,}/g, '\n\n').trim();
+  return { text: schedules.length > 0 ? text : source, schedules };
+}

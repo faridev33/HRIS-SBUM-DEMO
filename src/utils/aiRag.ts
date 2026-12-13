@@ -82,10 +82,22 @@ export interface ChatExportTableAction {
   format?: ExportFormat;
 }
 
+/** Usulan jadwal shift: parameternya disimpan, barisnya dihitung ulang saat dirender. */
+export interface ChatSchedulePlanAction {
+  kind: 'schedule_plan';
+  state: 'pending' | 'done' | 'cancelled';
+  division: string;
+  startDate: string;
+  endDate: string;
+  /** Jumlah entri jadwal yang tersimpan setelah konfirmasi. */
+  created?: number;
+}
+
 export type ChatMessageAction =
   | ChatEmployeeAction
   | ChatExportEmployeesAction
-  | ChatExportTableAction;
+  | ChatExportTableAction
+  | ChatSchedulePlanAction;
 
 export interface ChatSession {
   id: string;
@@ -328,6 +340,15 @@ export function buildChatSystemPrompt(params: {
     'Aturan aksi: blok ini hanya usulan — HRD masih harus menekan tombol konfirmasi di aplikasi, jadi jangan katakan',
     '"sudah dibuat" sebelum dikonfirmasi. Jangan menyertakan NIK, kata sandi, atau nomor rekening di blok tersebut.',
     '',
+    'KEMAMPUAN AKSI — menyusun jadwal shift:',
+    'Bila HRD minta membuat/menyusun jadwal (mis. "buat jadwal Security minggu depan"), JANGAN menuliskan nama',
+    'per shift sendiri. Cukup balas ringkas lalu akhiri dengan SATU blok kode:',
+    '```json',
+    '{"action":"schedule_plan","division":"Security","startDate":"2026-12-15","endDate":"2026-12-21"}',
+    '```',
+    'Aplikasi menyusun rotasi dari karyawan aktif divisi tersebut, shift yang diizinkan, dan cuti yang disetujui;',
+    'HRD menekan tombol simpan. Tanggal harus YYYY-MM-DD; bila HRD tidak menyebut rentang, tanyakan dulu.',
+    '',
     'KEMAMPUAN AKSI — ekspor berkas (Excel/CSV/Markdown):',
     'Bila pengguna minta data karyawan dijadikan berkas, JANGAN menuliskan baris nama/email/gaji sendiri dan jangan bilang',
     'data tidak tersedia. Akhiri jawaban dengan SATU blok kode JSON yang meminta aplikasi menyiapkan berkasnya dari database:',
@@ -442,6 +463,27 @@ function parseStoredAction(raw: unknown): { action?: ChatMessageAction } | null 
         onlyActive: candidate.onlyActive !== false,
         ...(division ? { division } : {}),
         ...(format ? { format } : {}),
+      },
+    };
+  }
+
+  if (candidate.kind === 'schedule_plan') {
+    const division = typeof candidate.division === 'string' ? candidate.division.trim() : '';
+    const startDate = typeof candidate.startDate === 'string' ? candidate.startDate.trim() : '';
+    const endDate = typeof candidate.endDate === 'string' ? candidate.endDate.trim() : '';
+    if (!division || !/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+      return null;
+    }
+    const created = typeof candidate.created === 'number' ? candidate.created : undefined;
+    return {
+      action: {
+        kind: 'schedule_plan',
+        state:
+          candidate.state === 'done' || candidate.state === 'cancelled' ? candidate.state : 'pending',
+        division,
+        startDate,
+        endDate,
+        ...(created !== undefined ? { created } : {}),
       },
     };
   }
