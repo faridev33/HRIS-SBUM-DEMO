@@ -12,6 +12,8 @@ Alur rilis dan rollback: lihat [MANUAL-VERSI-DAN-ROLLBACK.md](MANUAL-VERSI-DAN-R
 ## [1.0.2] - 2026-12-13
 
 - feat(dokumen): unggah PDF/Word/Excel sebagai dokumen pendukung, impor karyawan massal dari Excel (template .xlsx, validasi per baris, kata sandi awal otomatis), plus NIK baru berbasis peran dan tanggal masuk
+- feat(kepegawaian): NIK baru = kode peran (SPV/HRD/KRY) + tahun-bulan masuk + nomor urut 5 digit yang reset tiap bulan.
+- Dokumen pendukung membutuhkan migrasi `supabase/15-employee-document-kinds.sql` (memperluas CHECK constraint jenis dokumen ke ijazah/sertifikat/lainnya).
 
 ## [1.0.1] - 2026-12-13
 
@@ -19,7 +21,7 @@ Alur rilis dan rollback: lihat [MANUAL-VERSI-DAN-ROLLBACK.md](MANUAL-VERSI-DAN-R
 
 ## [Belum dirilis]
 
-- feat(kepegawaian): NIK baru = kode peran (SPV/HRD/KRY) + tahun-bulan masuk + nomor urut 5 digit yang reset tiap bulan.
+- Belum ada perubahan setelah versi 1.0.2.
 
 ## [1.0.0] - 2026-12-13
 
