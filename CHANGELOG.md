@@ -9,6 +9,10 @@ Nomor versi di sini **harus sama** dengan `APP_VERSION` di `src/utils/appVersion
 
 Alur rilis dan rollback: lihat [MANUAL-VERSI-DAN-ROLLBACK.md](MANUAL-VERSI-DAN-ROLLBACK.md).
 
+## [1.0.3] - 2026-12-13
+
+- feat(ai): jawaban asisten dirender sebagai Markdown (tebal, daftar, blok kode, kutipan, tabel GFM) lewat parser lokal tanpa HTML mentah
+
 ## [1.0.2] - 2026-12-13
 
 - feat(dokumen): unggah PDF/Word/Excel sebagai dokumen pendukung, impor karyawan massal dari Excel (template .xlsx, validasi per baris, kata sandi awal otomatis), plus NIK baru berbasis peran dan tanggal masuk
