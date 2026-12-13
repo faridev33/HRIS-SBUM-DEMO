@@ -12,11 +12,27 @@ import type { KeyValueStore } from './aiConfig';
 
 export type ChatRole = 'user' | 'assistant';
 
+/** Dokumen yang diunggah ke chat dan sudah dikonversi menjadi Markdown. */
+export interface ChatDocument {
+  id: string;
+  /** Nama berkas asli (mis. `kontrak-budi.pdf`). */
+  name: string;
+  /** Nama berkas Markdown hasil konversi (mis. `kontrak-budi.md`). */
+  markdownName: string;
+  mime: string;
+  size: number;
+  /** Isi Markdown (dipotong agar hemat localStorage). */
+  markdown: string;
+  createdAt: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: ChatRole;
   content: string;
   createdAt: string;
+  /** Dokumen terlampir (hanya pada pesan pengguna). */
+  documents?: ChatDocument[];
   /**
    * Aksi yang menunggu konfirmasi HRD (mis. usulan pembuatan akun karyawan dari
    * model atau dari format cepat `Nama | email | Divisi | Jabatan`). Model tidak
@@ -336,6 +352,31 @@ function defaultStore(): KeyValueStore | null {
   }
 }
 
+/** Baca lampiran dokumen tersimpan; entri rusak dibuang tanpa membuang pesannya. */
+function parseStoredDocuments(raw: unknown): { documents?: ChatDocument[] } | null {
+  if (!Array.isArray(raw)) return null;
+  const docs: ChatDocument[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const candidate = item as Partial<ChatDocument>;
+    if (typeof candidate.name !== 'string' || typeof candidate.markdown !== 'string') continue;
+    docs.push({
+      id: typeof candidate.id === 'string' ? candidate.id : createId('doc'),
+      name: candidate.name,
+      markdownName:
+        typeof candidate.markdownName === 'string' && candidate.markdownName.trim()
+          ? candidate.markdownName
+          : `${candidate.name.replace(/\.[^.]+$/, '')}.md`,
+      mime: typeof candidate.mime === 'string' ? candidate.mime : 'application/octet-stream',
+      size: Number.isFinite(candidate.size) ? Number(candidate.size) : 0,
+      markdown: candidate.markdown.slice(0, 60000),
+      createdAt: typeof candidate.createdAt === 'string' ? candidate.createdAt : new Date().toISOString(),
+    });
+    if (docs.length >= 3) break;
+  }
+  return docs.length > 0 ? { documents: docs } : null;
+}
+
 /** Baca aksi tersimpan dengan aman (histori lama tidak memuat `action`). */
 function parseStoredAction(raw: unknown): { action?: ChatMessageAction } | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -396,6 +437,7 @@ export function loadChatSessions(store: KeyValueStore | null = defaultStore()): 
           content: candidate.content,
           createdAt: typeof candidate.createdAt === 'string' ? candidate.createdAt : new Date().toISOString(),
           ...(parseStoredAction((candidate as { action?: unknown }).action) ?? {}),
+          ...(parseStoredDocuments((candidate as { documents?: unknown }).documents) ?? {}),
         });
       }
       sessions.push({

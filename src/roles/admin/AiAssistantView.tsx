@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Bot,
   CheckCircle2,
@@ -7,7 +8,9 @@ import {
   Eraser,
   History,
   Loader2,
+  FileText,
   MessageSquare,
+  Paperclip,
   Search,
   Send,
   Settings2,
@@ -19,6 +22,14 @@ import {
 import { useHris } from '../../context/HrisContext';
 import { MarkdownView } from '../../shared/MarkdownView';
 import { AiEmployeeActionCard } from './AiEmployeeActionCard';
+import {
+  DOCUMENT_ACCEPT,
+  MAX_DOCUMENT_LABEL,
+  buildDocumentContext,
+  convertFileToMarkdown,
+  formatBytes,
+  type ConvertedDocument,
+} from '../../utils/documentToMarkdown';
 import type { AttendanceRecord, Employee, LeaveRequest, OvertimeRequest } from '../../types/hris';
 import { loadAiConfig, loadProbeCache, isProbeCacheFresh, probeAiBase, saveProbeCache, type AiConfig, type AiProbeResult } from '../../utils/aiConfig';
 import { requestAiChat, type AiChatMessage } from '../../utils/aiClient';
@@ -126,6 +137,12 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
   const [retrievalBadge, setRetrievalBadge] = useState<{ query: string; chunks: ScoredChunk[] } | null>(null);
   const [showRetrieval, setShowRetrieval] = useState(false);
   const [historyQuery, setHistoryQuery] = useState('');
+  /** Dokumen yang sudah dikonversi ke Markdown dan menunggu dikirim bersama pesan. */
+  const [pendingDocs, setPendingDocs] = useState<ConvertedDocument[]>([]);
+  const [docBusy, setDocBusy] = useState(false);
+  const [docError, setDocError] = useState<string | null>(null);
+  const [docPreview, setDocPreview] = useState<{ name: string; markdown: string } | null>(null);
+  const docInputRef = useRef<HTMLInputElement | null>(null);
   const [ragQuery, setRagQuery] = useState('');
   const [ragPreview, setRagPreview] = useState<ScoredChunk[] | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -178,8 +195,40 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
     return saved;
   };
 
+  /** Baca berkas yang dipilih → konversi ke Markdown → tampilkan sebagai lampiran. */
+  const handleDocumentSelected = async (file: File | undefined) => {
+    if (!file) return;
+    setDocError(null);
+    setDocBusy(true);
+    try {
+      const converted = await convertFileToMarkdown(file);
+      setPendingDocs((previous) => [...previous, converted].slice(0, 3));
+      if (converted.warnings.length > 0) {
+        setDocError(`${converted.name}: ${converted.warnings.join(' ')}`);
+      }
+    } catch (error) {
+      setDocError(error instanceof Error ? error.message : 'Dokumen tidak bisa dibaca.');
+    } finally {
+      setDocBusy(false);
+    }
+  };
+
+  /** Unduh isi Markdown sebagai berkas `.md`. */
+  const downloadMarkdown = (name: string, markdown: string) => {
+    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  };
+
   const sendMessage = async (rawText: string) => {
-    const text = rawText.trim();
+    const typed = rawText.trim();
+    const text = typed || (pendingDocs.length > 0 ? 'Tolong baca dan ringkas dokumen yang saya lampirkan.' : '');
     if (!text || busy) return;
     setError(null);
     setInput('');
@@ -190,9 +239,31 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
       ...base,
       title: base.messages.length === 0 ? buildSessionTitle(text) : base.title,
       updatedAt: now,
-      messages: [...base.messages, { id: createId('msg'), role: 'user', content: text, createdAt: now }],
+      messages: [
+        ...base.messages,
+        {
+          id: createId('msg'),
+          role: 'user',
+          content: text,
+          createdAt: now,
+          ...(pendingDocs.length > 0
+            ? {
+                documents: pendingDocs.map((document) => ({
+                  id: createId('doc'),
+                  name: document.name,
+                  markdownName: document.markdownName,
+                  mime: document.mime,
+                  size: document.size,
+                  markdown: document.markdown,
+                  createdAt: now,
+                })),
+              }
+            : {}),
+        },
+      ],
     };
     setActiveSessionId(nextSession.id);
+    setPendingDocs([]);
     const withUser = persist(upsertSession(sessions, nextSession));
 
     const retrieval = retrieveContext(
@@ -263,9 +334,13 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
           divisions,
         }),
       },
-      ...nextSession.messages.slice(-12).map((message) => ({
+      // Lampiran dikirim sebagai bagian isi pesan (tidak ditampilkan di balon chat).
+      ...nextSession.messages.slice(-8).map((message) => ({
         role: message.role,
-        content: message.content,
+        content:
+          message.documents && message.documents.length > 0
+            ? `${message.content}\n\nDokumen terlampir (sudah dikonversi menjadi Markdown):\n\n${buildDocumentContext(message.documents)}`
+            : message.content,
       })),
     ];
 
@@ -655,6 +730,35 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
                     }`}
                   >
                     {isUser ? message.content : <MarkdownView content={message.content} />}
+                    {isUser && message.documents && message.documents.length > 0 && (
+                      <div className="mt-2 space-y-1">
+                        {message.documents.map((document) => (
+                          <div
+                            key={document.id}
+                            className="flex flex-wrap items-center gap-2 rounded-lg bg-white/15 px-2 py-1 text-[10px] font-semibold text-white"
+                          >
+                            <FileText className="w-3 h-3" />
+                            <span className="max-w-[170px] truncate">{document.markdownName}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDocPreview({ name: document.markdownName, markdown: document.markdown })
+                              }
+                              className="underline cursor-pointer"
+                            >
+                              Lihat
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => downloadMarkdown(document.markdownName, document.markdown)}
+                              className="underline cursor-pointer"
+                            >
+                              Unduh .md
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     {message.action && activeSession && (
                       <AiEmployeeActionCard
                         action={message.action}
@@ -707,6 +811,62 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
             </p>
           )}
 
+          {(pendingDocs.length > 0 || docBusy || docError) && (
+            <div className="border-t border-slate-200/80 px-4 pt-3 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {pendingDocs.map((document) => (
+                  <span
+                    key={`${document.name}-${document.size}`}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-[#F9FBFE] px-2 py-1 text-[11px] font-semibold text-[#0B2453]"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-[#C69214]" />
+                    <span className="max-w-[160px] truncate">{document.name}</span>
+                    <span className="text-slate-400">
+                      · {formatBytes(document.size)} → {document.markdownName}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDocPreview({ name: document.markdownName, markdown: document.markdown })
+                      }
+                      className="text-[#0B5AA5] underline cursor-pointer"
+                    >
+                      Lihat
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => downloadMarkdown(document.markdownName, document.markdown)}
+                      className="text-[#0B5AA5] underline cursor-pointer"
+                    >
+                      Unduh .md
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingDocs((previous) => previous.filter((item) => item !== document))
+                      }
+                      aria-label={`Hapus lampiran ${document.name}`}
+                      className="text-rose-600 font-extrabold cursor-pointer"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                {docBusy && (
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#C69214]" />
+                    Membaca dokumen &amp; mengubah ke Markdown…
+                  </span>
+                )}
+              </div>
+              {docError && (
+                <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800">
+                  {docError}
+                </p>
+              )}
+            </div>
+          )}
+
           <form
             className="border-t border-slate-200/80 px-4 py-3 flex items-end gap-2"
             onSubmit={(event) => {
@@ -714,6 +874,27 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
               void sendMessage(input);
             }}
           >
+            <input
+              ref={docInputRef}
+              type="file"
+              accept={DOCUMENT_ACCEPT}
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                void handleDocumentSelected(file);
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => docInputRef.current?.click()}
+              disabled={docBusy || pendingDocs.length >= 3}
+              title={`Lampirkan dokumen (PDF/Word/Excel/TXT, maks ${MAX_DOCUMENT_LABEL}) lalu diubah menjadi .md`}
+              aria-label="Lampirkan dokumen"
+              className="h-10 w-10 shrink-0 rounded-2xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-[#0B2453] grid place-items-center cursor-pointer"
+            >
+              {docBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Paperclip className="w-4 h-4" />}
+            </button>
             <textarea
               value={input}
               onChange={(event) => setInput(event.target.value)}
@@ -724,12 +905,12 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
                 }
               }}
               rows={2}
-              placeholder="Tulis pertanyaan untuk asisten HRD… (Enter kirim, Shift+Enter baris baru)"
+              placeholder="Tulis pertanyaan, atau lampirkan dokumen (PDF/Word/Excel) lewat ikon klip… (Enter kirim)"
               className="flex-1 resize-none rounded-2xl border border-slate-300 bg-[#F9FBFE] px-3 py-2 text-xs font-semibold text-[#0B2453] focus:outline-none focus:ring-2 focus:ring-[#C69214]/40"
             />
             <button
               type="submit"
-              disabled={busy || !input.trim()}
+              disabled={busy || docBusy || (!input.trim() && pendingDocs.length === 0)}
               className="h-10 px-4 rounded-2xl bg-[#0B2453] hover:bg-[#163A7A] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
             >
               {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4 text-[#F3CA62]" />}
@@ -738,6 +919,57 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
           </form>
         </section>
       )}
+
+      {docPreview &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Pratinjau ${docPreview.name}`}
+            className="fixed inset-0 z-[60] flex items-start justify-center overflow-y-auto bg-slate-950/50 p-3 sm:p-6"
+            onClick={(event) => {
+              if (event.target === event.currentTarget) setDocPreview(null);
+            }}
+          >
+            <div className="w-full max-w-3xl max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain rounded-3xl bg-white p-5 shadow-2xl sm:p-6">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <span className="w-9 h-9 rounded-2xl grid place-items-center bg-[#0B2453] text-[#F3CA62] shrink-0">
+                    <FileText className="w-4 h-4" />
+                  </span>
+                  <div>
+                    <h2 className="text-sm font-extrabold text-[#0B2453]">{docPreview.name}</h2>
+                    <p className="text-[11px] text-slate-500">
+                      Ditampilkan sebagai Markdown — inilah yang dibaca asisten.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => downloadMarkdown(docPreview.name, docPreview.markdown)}
+                    className="h-9 px-3 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-[#F3CA62]" />
+                    Unduh .md
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDocPreview(null)}
+                    aria-label="Tutup pratinjau"
+                    className="h-9 w-9 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 grid place-items-center text-slate-500 cursor-pointer"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+              <div className="mt-3 rounded-2xl border border-slate-200 bg-[#F9FBFE] p-3 text-xs text-slate-800">
+                <MarkdownView content={docPreview.markdown} />
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {subTab === 'histori' && (
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">

@@ -195,6 +195,8 @@ Menu **AI** (khusus HRD/Admin) berisi chatbot dan histori percakapan yang dipaka
 
 Ketiga nilai hanya disimpan di `localStorage` perangkat — tidak dikirim ke Supabase, tidak masuk repo, dan tidak ikut ter-build. Bila situs dibuka lewat **https** (mis. Vercel) sementara base masih **http://localhost**, browser memblokir permintaan (mixed content); jalankan demo di `localhost` untuk memakai 9router lokal.
 
+**Lampiran dokumen di chat** — ikon klip di kolom pesan menerima **PDF, Word (.docx), Excel/CSV, TXT/MD** (maks **8 MB**, sampai 3 berkas per pesan). Berkas dikonversi **di peramban** menjadi **Markdown** (`src/utils/documentToMarkdown.ts`): PDF → teks per halaman (pdf.js), Word → Markdown (mammoth), Excel/CSV → tabel Markdown per sheet (SheetJS), TXT/MD → apa adanya. Setiap lampiran tampil sebagai chip berisi nama `.md`, tombol **Lihat** (pratinjau Markdown) dan **Unduh .md**, dan isinya ikut dikirim ke model (dipotong 12.000 karakter) sehingga asisten bisa membaca serta merangkum dokumen. Format Office lama `.doc`/`.ppt` sengaja ditolak dengan pesan "simpan ulang sebagai .docx/.xlsx" karena tidak bisa dibaca di peramban.
+
 ### 9. Dokumen PDF/Word/Excel & impor karyawan dari Excel
 
 Dua fitur ini butuh satu migrasi SQL tambahan di Supabase SQL Editor:
