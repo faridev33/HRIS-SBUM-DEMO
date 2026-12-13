@@ -1,0 +1,706 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Bot,
+  CheckCircle2,
+  CircleAlert,
+  Database,
+  Eraser,
+  History,
+  Loader2,
+  MessageSquare,
+  Search,
+  Send,
+  Settings2,
+  Sparkles,
+  Trash2,
+  User,
+} from 'lucide-react';
+import { useHris } from '../../context/HrisContext';
+import type { AttendanceRecord, Employee, LeaveRequest, OvertimeRequest } from '../../types/hris';
+import { loadAiConfig, loadProbeCache, isProbeCacheFresh, probeAiBase, saveProbeCache, type AiConfig, type AiProbeResult } from '../../utils/aiConfig';
+import { requestAiChat, type AiChatMessage } from '../../utils/aiClient';
+import {
+  buildChatSystemPrompt,
+  buildRagChunks,
+  buildSessionTitle,
+  createChatSession,
+  createId,
+  loadChatSessions,
+  retrieveContext,
+  saveChatSessions,
+  scoreChunks,
+  trimSessions,
+  type ChatSession,
+  type ScoredChunk,
+} from '../../utils/aiRag';
+
+interface AiAssistantViewProps {
+  /** Membuka Pengaturan (bagian Asisten AI) dari panel AI. */
+  onOpenSettings: () => void;
+}
+
+type SubTab = 'chat' | 'histori';
+
+const QUICK_PROMPTS = [
+  'Ringkas data kepegawaian hari ini',
+  'Karyawan divisi mana yang paling banyak terlambat bulan ini?',
+  'Apa yang perlu saya periksa sebelum menutup payroll bulan ini?',
+  'Jelaskan alur persetujuan cuti di aplikasi ini',
+];
+
+function wibDateString(date = new Date()): string {
+  const wib = new Date(date.getTime() + 7 * 60 * 60 * 1000);
+  return wib.toISOString().slice(0, 10);
+}
+
+function formatDateTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '-';
+  return date.toLocaleString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+/**
+ * Ringkasan agregat untuk konteks model. Sengaja TANPA data pribadi: hanya
+ * hitungan, divisi, dan status — bukan nama, NIK, gaji, atau dokumen.
+ */
+function buildDataContext(params: {
+  employees: Employee[];
+  attendance: AttendanceRecord[];
+  leaves: LeaveRequest[];
+  overtimes: OvertimeRequest[];
+}): string {
+  const { employees, attendance, leaves, overtimes } = params;
+  if (!employees.length) return '';
+  const today = wibDateString();
+  const active = employees.filter((employee) => employee.active).length;
+  const exempt = employees.filter((employee) => employee.attendanceExempt === true).length;
+  const divisions = new Map<string, number>();
+  for (const employee of employees) {
+    if (!employee.active) continue;
+    divisions.set(employee.division, (divisions.get(employee.division) ?? 0) + 1);
+  }
+  const todayAttendance = attendance.filter((record) => record.date === today);
+  const late = todayAttendance.filter((record) => (record.lateMinutes ?? 0) > 0).length;
+  const pendingLeaves = leaves.filter((request) => request.status === 'Menunggu').length;
+  const pendingOvertimes = overtimes.filter((request) => request.status === 'Menunggu').length;
+
+  return [
+    `Total karyawan terdaftar: ${employees.length} (aktif ${active}, bebas absen ${exempt}).`,
+    `Divisi aktif: ${Array.from(divisions, ([name, count]) => `${name} ${count}`).join(', ')}.`,
+    `Presensi ${today}: ${todayAttendance.length} catatan masuk, ${late} di antaranya terlambat.`,
+    `Pengajuan cuti/izin menunggu persetujuan: ${pendingLeaves}. Pengajuan lembur menunggu: ${pendingOvertimes}.`,
+  ].join('\n');
+}
+
+function upsertSession(sessions: ChatSession[], next: ChatSession): ChatSession[] {
+  const others = sessions.filter((session) => session.id !== next.id);
+  return trimSessions([next, ...others]);
+}
+
+export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
+  const { currentUser, employees, attendance, leaves, overtimes } = useHris();
+
+  const [config, setConfig] = useState<AiConfig>(() => loadAiConfig());
+  const [probe, setProbe] = useState<AiProbeResult | null>(() => {
+    const cache = loadProbeCache();
+    return cache && isProbeCacheFresh(cache) ? cache : null;
+  });
+  const [probing, setProbing] = useState(false);
+  const [sessions, setSessions] = useState<ChatSession[]>(() => loadChatSessions());
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [subTab, setSubTab] = useState<SubTab>('chat');
+  const [input, setInput] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [retrievalBadge, setRetrievalBadge] = useState<{ query: string; chunks: ScoredChunk[] } | null>(null);
+  const [showRetrieval, setShowRetrieval] = useState(false);
+  const [historyQuery, setHistoryQuery] = useState('');
+  const [ragQuery, setRagQuery] = useState('');
+  const [ragPreview, setRagPreview] = useState<ScoredChunk[] | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  const dataContext = useMemo(
+    () => buildDataContext({ employees, attendance, leaves, overtimes }),
+    [attendance, employees, leaves, overtimes]
+  );
+
+  const activeSession = useMemo(
+    () => sessions.find((session) => session.id === activeSessionId) ?? null,
+    [activeSessionId, sessions]
+  );
+
+  const ragChunkCount = useMemo(() => buildRagChunks(sessions).length, [sessions]);
+  const messageCount = useMemo(
+    () => sessions.reduce((total, session) => total + session.messages.length, 0),
+    [sessions]
+  );
+
+  const refreshConfig = useCallback(async () => {
+    const latest = loadAiConfig();
+    setConfig(latest);
+    const cached = loadProbeCache();
+    if (cached && isProbeCacheFresh(cached) && cached.baseUrl === latest.baseUrl) {
+      setProbe(cached);
+      return cached;
+    }
+    setProbing(true);
+    const result = await probeAiBase(latest);
+    saveProbeCache(result);
+    setProbe(result);
+    setProbing(false);
+    return result;
+  }, []);
+
+  useEffect(() => {
+    void refreshConfig();
+  }, [refreshConfig]);
+
+  useEffect(() => {
+    if (subTab !== 'chat') return;
+    const node = scrollRef.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }, [activeSession?.messages.length, busy, subTab]);
+
+  const persist = (next: ChatSession[]) => {
+    const saved = saveChatSessions(next);
+    setSessions(saved);
+    return saved;
+  };
+
+  const sendMessage = async (rawText: string) => {
+    const text = rawText.trim();
+    if (!text || busy) return;
+    setError(null);
+    setInput('');
+
+    const now = new Date().toISOString();
+    const base = activeSession ?? createChatSession(text);
+    const nextSession: ChatSession = {
+      ...base,
+      title: base.messages.length === 0 ? buildSessionTitle(text) : base.title,
+      updatedAt: now,
+      messages: [...base.messages, { id: createId('msg'), role: 'user', content: text, createdAt: now }],
+    };
+    setActiveSessionId(nextSession.id);
+    const withUser = persist(upsertSession(sessions, nextSession));
+
+    const retrieval = retrieveContext(
+      text,
+      withUser.filter((session) => session.id !== nextSession.id),
+      { topK: 4, minScore: 0.05 }
+    );
+    setRetrievalBadge({ query: text, chunks: retrieval.chunks });
+
+    const messages: AiChatMessage[] = [
+      {
+        role: 'system',
+        content: buildChatSystemPrompt({
+          contextText: retrieval.contextText,
+          dataContext,
+          userName: currentUser?.name,
+        }),
+      },
+      ...nextSession.messages.slice(-12).map((message) => ({
+        role: message.role,
+        content: message.content,
+      })),
+    ];
+
+    setBusy(true);
+    try {
+      const result = await requestAiChat(config, messages, { maxTokens: 900 });
+      const done: ChatSession = {
+        ...nextSession,
+        updatedAt: new Date().toISOString(),
+        messages: [
+          ...nextSession.messages,
+          {
+            id: createId('msg'),
+            role: 'assistant',
+            content: result.content,
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      };
+      persist(upsertSession(withUser, done));
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Gagal menghubungi server AI.');
+      // pesan user tetap tersimpan supaya tidak hilang saat mencoba lagi
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const startNewChat = () => {
+    setActiveSessionId(null);
+    setInput('');
+    setError(null);
+    setRetrievalBadge(null);
+    setSubTab('chat');
+  };
+
+  const deleteSession = (sessionId: string) => {
+    const next = sessions.filter((session) => session.id !== sessionId);
+    persist(next);
+    if (activeSessionId === sessionId) setActiveSessionId(null);
+  };
+
+  const clearAllHistory = () => {
+    persist([]);
+    setActiveSessionId(null);
+    setRetrievalBadge(null);
+    setRagPreview(null);
+  };
+
+  const runRagPreview = () => {
+    const query = ragQuery.trim();
+    if (!query) {
+      setRagPreview([]);
+      return;
+    }
+    setRagPreview(scoreChunks(query, buildRagChunks(sessions)).slice(0, 8));
+  };
+
+  const filteredSessions = useMemo(() => {
+    const query = historyQuery.trim().toLowerCase();
+    if (!query) return sessions;
+    return sessions.filter(
+      (session) =>
+        session.title.toLowerCase().includes(query) ||
+        session.messages.some((message) => message.content.toLowerCase().includes(query))
+    );
+  }, [historyQuery, sessions]);
+
+  const baseOk = probe?.ok ?? false;
+  const messages = activeSession?.messages ?? [];
+
+  return (
+    <div className="grid grid-cols-1 items-start gap-5 sm:gap-6">
+      {/* Kepala panel */}
+      <section
+        aria-label="Status asisten AI"
+        className="rounded-3xl border border-slate-200/80 bg-white p-5 shadow-xs sm:p-6"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <span className="w-11 h-11 rounded-2xl grid place-items-center bg-[#0B2453] text-[#F3CA62] shrink-0">
+              <Sparkles className="w-5 h-5" />
+            </span>
+            <div>
+              <h1 className="text-base sm:text-lg font-extrabold text-[#0B2453]">Asisten AI HRD</h1>
+              <p className="text-xs text-slate-600 mt-0.5 max-w-2xl">
+                Chatbot untuk membantu pekerjaan HRD/Admin, lengkap dengan <strong>histori percakapan</strong>{' '}
+                yang dipakai ulang lewat pencarian <strong>RAG</strong> (TF-IDF lokal, tanpa mengirim seluruh histori).
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 ${
+                    probing
+                      ? 'border-slate-200 bg-slate-50 text-slate-600'
+                      : baseOk
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                        : 'border-rose-200 bg-rose-50 text-rose-700'
+                  }`}
+                >
+                  {probing ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : baseOk ? (
+                    <CheckCircle2 className="w-3 h-3" />
+                  ) : (
+                    <CircleAlert className="w-3 h-3" />
+                  )}
+                  {probing
+                    ? 'Mengecek base…'
+                    : baseOk
+                      ? `Base aktif · ${probe?.models.length ?? 0} model`
+                      : 'Base belum aktif'}
+                </span>
+                <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-slate-600">
+                  Model: {config.model || '(belum dipilih)'}
+                </span>
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#C69214]/40 bg-[#FFFBEB] px-2.5 py-0.5 text-[#0B2453] hover:bg-[#FFF4D6] cursor-pointer"
+                >
+                  <Settings2 className="w-3 h-3" />
+                  Atur base / API / model
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 rounded-2xl border border-slate-200 bg-[#F9FBFE] p-1">
+            <button
+              type="button"
+              onClick={() => setSubTab('chat')}
+              aria-pressed={subTab === 'chat'}
+              className={`h-9 px-3 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer ${
+                subTab === 'chat' ? 'bg-[#0B2453] text-white' : 'text-slate-600 hover:bg-white'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              Chatbot
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('histori')}
+              aria-pressed={subTab === 'histori'}
+              className={`h-9 px-3 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer ${
+                subTab === 'histori' ? 'bg-[#0B2453] text-white' : 'text-slate-600 hover:bg-white'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              Histori (RAG)
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {subTab === 'chat' && (
+        <section
+          aria-label="Percakapan dengan asisten AI"
+          className="rounded-3xl border border-slate-200/80 bg-white shadow-xs overflow-hidden"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-4 py-3">
+            <div className="min-w-0">
+              <p className="text-xs font-extrabold text-[#0B2453] truncate">
+                {activeSession ? activeSession.title : 'Percakapan baru'}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                {messages.length > 0
+                  ? `${messages.length} pesan · terakhir ${formatDateTime(activeSession?.updatedAt ?? '')}`
+                  : 'Mulai dengan pertanyaan atau pilih contoh di bawah.'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {retrievalBadge && (
+                <button
+                  type="button"
+                  onClick={() => setShowRetrieval((value) => !value)}
+                  className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                >
+                  <Database className="w-3 h-3 text-[#C69214]" />
+                  RAG: {retrievalBadge.chunks.length} potongan
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={startNewChat}
+                className="h-8 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-extrabold text-[#0B2453] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Eraser className="w-3.5 h-3.5" />
+                Sesi Baru
+              </button>
+            </div>
+          </div>
+
+          {showRetrieval && retrievalBadge && (
+            <div className="border-b border-slate-200/80 bg-[#FFFBEB] px-4 py-3 space-y-1">
+              <p className="text-[11px] font-extrabold text-[#0B2453]">
+                Konteks histori yang dikirim ke model untuk pertanyaan terakhir
+              </p>
+              {retrievalBadge.chunks.length === 0 && (
+                <p className="text-[11px] text-slate-600">
+                  Tidak ada histori relevan — jawaban murni dari data HRIS agregat &amp; pengetahuan model.
+                </p>
+              )}
+              {retrievalBadge.chunks.map((chunk, index) => (
+                <p key={chunk.id} className="text-[11px] text-slate-600">
+                  <span className="font-extrabold text-[#0B2453]">
+                    [{index + 1}] {(chunk.score * 100).toFixed(0)}%
+                  </span>{' '}
+                  {chunk.sessionTitle} &mdash; {chunk.text.slice(0, 160)}
+                  {chunk.text.length > 160 ? '…' : ''}
+                </p>
+              ))}
+            </div>
+          )}
+
+          <div ref={scrollRef} className="max-h-[52vh] min-h-[240px] overflow-y-auto overscroll-contain px-4 py-4 space-y-3">
+            {messages.length === 0 && (
+              <div className="space-y-3">
+                <p className="text-xs text-slate-600">
+                  Tanyakan apa pun seputar HRIS: rekap kehadiran, alur persetujuan, persiapan payroll, atau
+                  kebijakan internal. Jawaban memakai ringkasan data HRIS dan histori percakapan yang relevan.
+                </p>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {QUICK_PROMPTS.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      onClick={() => void sendMessage(prompt)}
+                      className="text-left rounded-2xl border border-slate-200 bg-[#F9FBFE] px-3 py-2 text-[11px] font-semibold text-[#0B2453] hover:border-[#C69214]/50 hover:bg-[#FFFBEB] cursor-pointer"
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {messages.map((message) => {
+              const isUser = message.role === 'user';
+              return (
+                <div key={message.id} className={`flex gap-2 ${isUser ? 'justify-end' : 'justify-start'}`}>
+                  {!isUser && (
+                    <span className="w-7 h-7 rounded-xl grid place-items-center bg-[#0B2453] text-[#F3CA62] shrink-0">
+                      <Bot className="w-4 h-4" />
+                    </span>
+                  )}
+                  <div
+                    className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap ${
+                      isUser
+                        ? 'bg-[#0B2453] text-white'
+                        : 'bg-[#F4F7FB] text-slate-800 border border-slate-200'
+                    }`}
+                  >
+                    {message.content}
+                    <span
+                      className={`mt-1 block text-[10px] font-semibold ${isUser ? 'text-white/60' : 'text-slate-400'}`}
+                    >
+                      {formatDateTime(message.createdAt)}
+                    </span>
+                  </div>
+                  {isUser && (
+                    <span className="w-7 h-7 rounded-xl grid place-items-center bg-[#C69214] text-[#0B2453] shrink-0">
+                      <User className="w-4 h-4" />
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+
+            {busy && (
+              <div className="flex gap-2 justify-start">
+                <span className="w-7 h-7 rounded-xl grid place-items-center bg-[#0B2453] text-[#F3CA62] shrink-0">
+                  <Bot className="w-4 h-4" />
+                </span>
+                <div className="rounded-2xl border border-slate-200 bg-[#F4F7FB] px-3.5 py-2.5 text-xs text-slate-600 inline-flex items-center gap-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#C69214]" />
+                  Asisten sedang menyusun jawaban…
+                </div>
+              </div>
+            )}
+          </div>
+
+          {error && (
+            <p className="mx-4 mb-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-700">
+              {error}
+              {!baseOk && ' Buka Pengaturan -> Asisten AI untuk memeriksa base, kunci API, dan model.'}
+            </p>
+          )}
+
+          <form
+            className="border-t border-slate-200/80 px-4 py-3 flex items-end gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void sendMessage(input);
+            }}
+          >
+            <textarea
+              value={input}
+              onChange={(event) => setInput(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault();
+                  void sendMessage(input);
+                }
+              }}
+              rows={2}
+              placeholder="Tulis pertanyaan untuk asisten HRD… (Enter kirim, Shift+Enter baris baru)"
+              className="flex-1 resize-none rounded-2xl border border-slate-300 bg-[#F9FBFE] px-3 py-2 text-xs font-semibold text-[#0B2453] focus:outline-none focus:ring-2 focus:ring-[#C69214]/40"
+            />
+            <button
+              type="submit"
+              disabled={busy || !input.trim()}
+              className="h-10 px-4 rounded-2xl bg-[#0B2453] hover:bg-[#163A7A] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4 text-[#F3CA62]" />}
+              <span>Kirim</span>
+            </button>
+          </form>
+        </section>
+      )}
+
+      {subTab === 'histori' && (
+        <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+          {/* Daftar sesi */}
+          <section
+            aria-labelledby="ai-history-heading"
+            className="rounded-3xl border border-slate-200/80 bg-white p-5 shadow-xs sm:p-6 space-y-3 xl:col-span-7"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 id="ai-history-heading" className="text-base font-extrabold text-[#0B2453] inline-flex items-center gap-2">
+                <History className="w-4 h-4 text-[#C69214]" />
+                Histori Percakapan
+              </h2>
+              <button
+                type="button"
+                onClick={clearAllHistory}
+                disabled={sessions.length === 0}
+                className="h-8 px-3 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 disabled:opacity-40 text-[11px] font-extrabold text-rose-700 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Hapus semua
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              {[
+                { label: 'Sesi', value: sessions.length },
+                { label: 'Pesan', value: messageCount },
+                { label: 'Chunk RAG', value: ragChunkCount },
+              ].map((item) => (
+                <div key={item.label} className="rounded-2xl border border-slate-200 bg-[#F9FBFE] px-3 py-2">
+                  <p className="text-[10px] font-extrabold uppercase tracking-wide text-slate-500">{item.label}</p>
+                  <p className="text-sm font-extrabold text-[#0B2453]">{item.value}</p>
+                </div>
+              ))}
+            </div>
+
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="search"
+                value={historyQuery}
+                onChange={(event) => setHistoryQuery(event.target.value)}
+                placeholder="Cari di judul atau isi percakapan…"
+                className="w-full h-10 rounded-xl border border-slate-300 bg-white pl-9 pr-3 text-xs font-semibold text-[#0B2453] focus:outline-none focus:ring-2 focus:ring-[#C69214]/40"
+              />
+            </div>
+
+            <div className="space-y-2">
+              {filteredSessions.length === 0 && (
+                <p className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-3 py-6 text-center text-xs text-slate-500">
+                  {sessions.length === 0
+                    ? 'Belum ada histori. Mulai chat di tab Chatbot — percakapan tersimpan otomatis di perangkat ini.'
+                    : 'Tidak ada percakapan yang cocok dengan pencarian.'}
+                </p>
+              )}
+              {filteredSessions.map((session) => (
+                <div
+                  key={session.id}
+                  className={`rounded-2xl border px-3 py-2.5 ${
+                    session.id === activeSessionId
+                      ? 'border-[#C69214] bg-[#FFFBEB]'
+                      : 'border-slate-200 bg-white hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold text-[#0B2453] truncate">{session.title}</p>
+                      <p className="text-[10px] font-semibold text-slate-500">
+                        {session.messages.length} pesan · {formatDateTime(session.updatedAt)}
+                      </p>
+                      {session.messages[0] && (
+                        <p className="mt-1 text-[11px] text-slate-600 line-clamp-2">
+                          {session.messages[0].content.slice(0, 140)}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveSessionId(session.id);
+                          setSubTab('chat');
+                        }}
+                        className="h-7 px-2.5 rounded-lg bg-[#0B2453] text-white text-[10px] font-extrabold hover:bg-[#163A7A] cursor-pointer"
+                      >
+                        Buka
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteSession(session.id)}
+                        aria-label={`Hapus percakapan ${session.title}`}
+                        className="h-7 w-7 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 grid place-items-center cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Uji retrieval */}
+          <section
+            aria-labelledby="ai-rag-heading"
+            className="rounded-3xl border border-slate-200/80 bg-white p-5 shadow-xs sm:p-6 space-y-3 xl:col-span-5"
+          >
+            <h2 id="ai-rag-heading" className="text-base font-extrabold text-[#0B2453] inline-flex items-center gap-2">
+              <Database className="w-4 h-4 text-[#C69214]" />
+              Uji Retrieval (RAG)
+            </h2>
+            <p className="text-[11px] text-slate-600">
+              Menunjukkan potongan histori yang akan diambil untuk sebuah pertanyaan. Ambang skor 5%; maksimal 8
+              potongan teratas ditampilkan, 4 teratas yang dikirim ke model.
+            </p>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={ragQuery}
+                onChange={(event) => setRagQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    runRagPreview();
+                  }
+                }}
+                placeholder="mis. keterlambatan payroll"
+                className="flex-1 h-10 rounded-xl border border-slate-300 bg-[#F9FBFE] px-3 text-xs font-semibold text-[#0B2453] focus:outline-none focus:ring-2 focus:ring-[#C69214]/40"
+              />
+              <button
+                type="button"
+                onClick={runRagPreview}
+                className="h-10 px-3 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Search className="w-3.5 h-3.5 text-[#F3CA62]" />
+                Cari
+              </button>
+            </div>
+
+            {ragPreview && ragPreview.length === 0 && (
+              <p className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-4 text-center text-[11px] text-slate-500">
+                Tidak ada potongan histori yang cocok. Tambah percakapan dulu di tab Chatbot.
+              </p>
+            )}
+
+            <div className="space-y-2">
+              {(ragPreview ?? []).map((chunk, index) => (
+                <div key={chunk.id} className="rounded-2xl border border-slate-200 bg-[#F9FBFE] px-3 py-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wide text-slate-500">
+                      #{index + 1} · {chunk.sessionTitle.slice(0, 28)}
+                    </span>
+                    <span className="text-[10px] font-extrabold text-[#0B2453]">
+                      {(chunk.score * 100).toFixed(0)}%
+                    </span>
+                  </div>
+                  <div className="mt-1 h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                    <span
+                      className="block h-full rounded-full bg-[#C69214]"
+                      style={{ width: `${Math.min(100, Math.round(chunk.score * 100))}%` }}
+                    />
+                  </div>
+                  <p className="mt-1.5 text-[11px] text-slate-700">{chunk.text.slice(0, 180)}{chunk.text.length > 180 ? '…' : ''}</p>
+                  <p className="mt-1 text-[10px] font-semibold text-slate-500">
+                    kata kunci: {chunk.matchedTerms.join(', ')}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}

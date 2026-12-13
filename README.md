@@ -38,6 +38,7 @@ Aplikasi ini menyatukan seluruh alur tersebut dalam satu antarmuka web: karyawan
 - **Data & dokumen karyawan** — profil, unggahan KTP/KK, validasi dokumen, kontrak kerja (PKWT/PKO/PKWTT), panduan keluar/nonaktif, dan invoice klien.
 - **Payroll & pajak** — slip gaji per periode (bulan kalender atau cut-off), penghasilan periodik (THR/bonus), potongan BPJS & PPh 21, Kertas Kerja PPh 21 dengan rekap bulanan (Januari–Desember, input tahun) dan total setahun penuh (biaya jabatan, PTKP/PKP, PPh Pasal 21 Desember), serta ekspor Excel/CSV per bulan atau setahun dengan cek-list kolom (termasuk Nama/Nomor REG, NPWP, data BPJS, dan rekap PPh 21) dan lembar rekap PTKP/TER.
 - **Bukti transfer gaji** — HRD menandai gaji periode yang sudah masuk rekening (nominal, tanggal, referensi bank, dan screenshot bukti opsional); karyawan melihat status **Sudah/Belum ditransfer** beserta tanggal, rekening tujuan, referensi, dan bukti gambar langsung di slip. Nominal & rekening disnapshot saat transfer agar bukti tidak berubah bila absensi dikoreksi. Setiap pencatatan, perubahan, dan pembatalan tercatat di riwayat audit (aktor + waktu).
+- **Asisten AI (HRD)** — menu **AI** berisi chatbot untuk pekerjaan HRD/Admin dan **histori percakapan** yang dipakai ulang lewat pencarian RAG lokal (TF-IDF + cosine, tanpa indeks vektor eksternal). Base URL, kunci API, dan model diatur dari **Pengaturan → Asisten AI** dan disimpan hanya di perangkat: tombol *Cek Base & Muat Model* menguji `GET /models` lalu mengisi daftar model otomatis, ditambah tombol *Uji Kirim* untuk membuktikan `POST /chat/completions` benar-benar menjawab.
 - **Tiga peran** — HRD/Admin, Supervisor, dan Karyawan, masing-masing dengan navigasi dan hak akses berbeda (ditegakkan RLS di database).
 - **Lain-lain** — mode gelap/terang, notifikasi & daftar tugas, telemetry penggunaan fungsi, dan dashboard monitoring 50 pengguna.
 
@@ -181,6 +182,16 @@ npm run dev
 ```
 
 Buka **http://localhost:5173** — halaman login menampilkan tiga tab akun demo; klik salah satu nama untuk masuk. Formulir email + kata sandi tetap tersedia di bawahnya untuk login manual.
+
+### 8. Asisten AI (opsional — chatbot + histori RAG)
+
+Menu **AI** (khusus HRD/Admin) berisi chatbot dan histori percakapan yang dipakai ulang lewat pencarian RAG lokal. Servernya diatur **dari dalam aplikasi**, di **Pengaturan → Asisten AI**, tanpa mengubah `.env` atau rebuild:
+
+1. **Base** — alamat endpoint bergaya OpenAI, bawaan `http://localhost:20128/v1`. Tombol **Cek Base & Muat Model** menguji `GET /models` lalu menampilkan latensi dan jumlah model. Pada 9router lokal responsnya ±417 KB / 839 model dan butuh ±8 detik karena daftar model dirakit ulang tiap permintaan (karena itu batas tunggunya 25 detik, bukan 10).
+2. **API** — dikirim sebagai `Authorization: Bearer <kunci>`; kosongkan bila server tidak meminta kunci. Catatan: 9router lokal **tetap menolak `/chat/completions` tanpa kunci** walau `/v1/models` terbuka, jadi isi kunci agar chat berjalan.
+3. **Model** — daftar model terisi otomatis dari base (bisa dicari dan dikelompokkan per penyedia). Bila server tidak menyediakan `/models`, kolomnya menjadi isian manual.
+
+Ketiga nilai hanya disimpan di `localStorage` perangkat — tidak dikirim ke Supabase, tidak masuk repo, dan tidak ikut ter-build. Bila situs dibuka lewat **https** (mis. Vercel) sementara base masih **http://localhost**, browser memblokir permintaan (mixed content); jalankan demo di `localhost` untuk memakai 9router lokal.
 
 ## Akun Demo
 

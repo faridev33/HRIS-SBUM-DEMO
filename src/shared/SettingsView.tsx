@@ -17,6 +17,7 @@ import {
   type PushStatus,
 } from '../utils/webPush';
 import { AppVersionBadge } from './AppVersionBadge';
+import { AiSettingsPanel } from './AiSettingsPanel';
 import { PushOperationsPanel } from './PushOperationsPanel';
 import { SHOW_EMPTY_NOTIFICATION_PANEL_KEY } from './notificationPanelRules';
 import { ChangePasswordForm } from './ChangePasswordForm';
@@ -881,6 +882,9 @@ export function SettingsView() {
           })}
         </div>
       </section>
+
+      {/* Asisten AI (khusus HRD/Admin): base, API key, dan model untuk panel AI */}
+      {currentUser?.role === 'hrd' && <AiSettingsPanel className="xl:col-span-12" />}
 
       {/* Mode Tampilan */}
       <section

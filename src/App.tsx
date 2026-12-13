@@ -6,6 +6,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Loader2, X } from 'lucide-react';
 import { AdminDashboardView } from './roles/admin/AdminDashboardView';
+import { AiAssistantView } from './roles/admin/AiAssistantView';
 import { AppVersionBadge } from './shared/AppVersionBadge';
 import { AttendanceModal } from './shared/AttendanceModal';
 import { BottomNav } from './shared/BottomNav';
@@ -48,6 +49,7 @@ const MAIN_TABS: readonly MainTab[] = [
   'pengajuan',
   'dokumen',
   'hrd',
+  'ai',
   'pengaturan',
 ];
 
@@ -357,12 +359,17 @@ function HrisShell() {
   const canAccessHrdPanel = isHrd || isSupervisor;
   const safeActiveTab: MainTab =
     (!canAccessHrdPanel && activeTab === 'hrd') ||
+    (!isHrd && activeTab === 'ai') ||
     (currentUser.attendanceExempt === true && activeTab === 'presensi')
       ? 'beranda'
       : activeTab;
 
   const handleSelectTab = (tab: MainTab) => {
     if (tab === 'hrd' && !canAccessHrdPanel) {
+      goToTab('beranda');
+      return;
+    }
+    if (tab === 'ai' && !isHrd) {
       goToTab('beranda');
       return;
     }
@@ -495,6 +502,10 @@ function HrisShell() {
             onOpenDetail={openEmployeeDetail}
             onCloseDetail={closeEmployeeDetail}
           />
+        )}
+
+        {safeActiveTab === 'ai' && isHrd && (
+          <AiAssistantView onOpenSettings={() => handleSelectTab('pengaturan')} />
         )}
 
         {safeActiveTab === 'pengaturan' && <SettingsView />}

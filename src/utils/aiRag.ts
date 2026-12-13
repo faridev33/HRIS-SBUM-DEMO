@@ -1,0 +1,348 @@
+/**
+ * Histori percakapan asisten AI + pengambilan konteks (RAG) sederhana.
+ *
+ * RAG di sini berjalan 100% di perangkat: seluruh percakapan lama dipotong
+ * menjadi chunk, lalu chunk yang paling mirip dengan pertanyaan baru diambil
+ * dengan TF-IDF + cosine similarity dan disisipkan ke system prompt. Tidak ada
+ * indeks vektor eksternal dan tidak ada data yang dikirim selain potongan teks
+ * yang benar-benar dipakai untuk menjawab.
+ */
+
+import type { KeyValueStore } from './aiConfig';
+
+export type ChatRole = 'user' | 'assistant';
+
+export interface ChatMessage {
+  id: string;
+  role: ChatRole;
+  content: string;
+  createdAt: string;
+}
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: ChatMessage[];
+}
+
+export interface RagChunk {
+  id: string;
+  sessionId: string;
+  sessionTitle: string;
+  role: ChatRole;
+  text: string;
+  createdAt: string;
+}
+
+export interface ScoredChunk extends RagChunk {
+  score: number;
+  matchedTerms: string[];
+}
+
+export const CHAT_STORAGE_KEY = 'sbum.ai.chat.v1';
+export const MAX_SESSIONS = 20;
+export const MAX_MESSAGES_PER_SESSION = 120;
+
+const STOPWORDS = new Set([
+  // Indonesia
+  'yang', 'untuk', 'dengan', 'dari', 'pada', 'adalah', 'itu', 'ini', 'dan', 'atau', 'juga',
+  'akan', 'tidak', 'bisa', 'sudah', 'belum', 'saya', 'kamu', 'anda', 'kami', 'kita', 'mereka',
+  'apa', 'apakah', 'bagaimana', 'kenapa', 'mengapa', 'berapa', 'kapan', 'dimana', 'mana',
+  'tolong', 'mohon', 'bantu', 'bisa', 'ada', 'oleh', 'agar', 'supaya', 'dalam', 'ke', 'di',
+  'per', 'para', 'sebagai', 'tetapi', 'tapi', 'namun', 'jika', 'kalau', 'karena', 'sebab',
+  'lebih', 'paling', 'sangat', 'masih', 'perlu', 'harus', 'nya', 'pun', 'lah', 'kah',
+  // Inggris
+  'the', 'and', 'for', 'with', 'that', 'this', 'you', 'your', 'are', 'was', 'were', 'have',
+  'has', 'had', 'will', 'would', 'can', 'could', 'should', 'what', 'which', 'who', 'how',
+  'why', 'when', 'where', 'from', 'into', 'about', 'there', 'their', 'them', 'then', 'than',
+  'please', 'help', 'give', 'tell',
+]);
+
+/** Token kata bermakna: huruf kecil, tanpa tanda baca, tanpa kata umum. */
+export function tokenize(input: string): string[] {
+  return (input ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\u00C0-\u024F]+/g, ' ')
+    .split(/\s+/)
+    .filter((token) => token.length > 2 && !STOPWORDS.has(token));
+}
+
+/** Potong teks panjang menjadi chunk kalimat (maks kira-kira maxChars). */
+export function chunkText(text: string, maxChars = 320): string[] {
+  const clean = (text ?? '').replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  if (clean.length <= maxChars) return [clean];
+
+  const sentences = clean.split(/(?<=[.!?;:])\s+/);
+  const chunks: string[] = [];
+  let current = '';
+  for (const sentence of sentences) {
+    if (sentence.length > maxChars) {
+      if (current) {
+        chunks.push(current);
+        current = '';
+      }
+      for (let i = 0; i < sentence.length; i += maxChars) {
+        chunks.push(sentence.slice(i, i + maxChars).trim());
+      }
+      continue;
+    }
+    if ((current ? `${current} ${sentence}` : sentence).length > maxChars) {
+      if (current) chunks.push(current);
+      current = sentence;
+    } else {
+      current = current ? `${current} ${sentence}` : sentence;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks.filter(Boolean);
+}
+
+/** Semua percakapan -> daftar chunk yang bisa dicari (indeks RAG). */
+export function buildRagChunks(sessions: ChatSession[]): RagChunk[] {
+  const chunks: RagChunk[] = [];
+  for (const session of sessions) {
+    for (const message of session.messages) {
+      const pieces = chunkText(message.content);
+      pieces.forEach((text, index) => {
+        chunks.push({
+          id: `${message.id}#${index}`,
+          sessionId: session.id,
+          sessionTitle: session.title,
+          role: message.role,
+          text,
+          createdAt: message.createdAt,
+        });
+      });
+    }
+  }
+  return chunks;
+}
+
+function termVector(terms: string[], idf: (term: string) => number): Map<string, number> {
+  const vector = new Map<string, number>();
+  for (const term of terms) {
+    vector.set(term, (vector.get(term) ?? 0) + 1);
+  }
+  for (const [term, count] of vector) {
+    vector.set(term, count * idf(term));
+  }
+  return vector;
+}
+
+function cosine(a: Map<string, number>, b: Map<string, number>): number {
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (const [term, weight] of a) {
+    normA += weight * weight;
+    const other = b.get(term);
+    if (other) dot += weight * other;
+  }
+  for (const weight of b.values()) normB += weight * weight;
+  if (!normA || !normB) return 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+}
+
+/**
+ * Peringkat chunk terhadap query memakai TF-IDF + cosine.
+ * Skor 0..1; chunk tanpa satu pun kata kunci tidak ikut dikembalikan.
+ */
+export function scoreChunks(query: string, chunks: RagChunk[]): ScoredChunk[] {
+  const queryTerms = Array.from(new Set(tokenize(query)));
+  if (!queryTerms.length || !chunks.length) return [];
+
+  const chunkTerms = chunks.map((chunk) => tokenize(chunk.text));
+  const documentFrequency = new Map<string, number>();
+  for (const terms of chunkTerms) {
+    for (const term of new Set(terms)) {
+      documentFrequency.set(term, (documentFrequency.get(term) ?? 0) + 1);
+    }
+  }
+  const total = chunks.length;
+  const idf = (term: string) => Math.log((total + 1) / ((documentFrequency.get(term) ?? 0) + 1)) + 1;
+  const queryVector = termVector(queryTerms, idf);
+
+  const scored: ScoredChunk[] = [];
+  chunks.forEach((chunk, index) => {
+    const terms = chunkTerms[index];
+    if (!terms.length) return;
+    const matchedTerms = queryTerms.filter((term) => terms.includes(term));
+    if (!matchedTerms.length) return;
+    const score = cosine(queryVector, termVector(terms, idf));
+    if (score <= 0) return;
+    scored.push({ ...chunk, score, matchedTerms });
+  });
+
+  return scored.sort((a, b) => b.score - a.score);
+}
+
+export interface RetrievalResult {
+  chunks: ScoredChunk[];
+  contextText: string;
+}
+
+/**
+ * Ambil konteks RAG untuk satu pertanyaan.
+ * `excludeSessionId` dipakai saat melanjutkan percakapan yang sama agar chunk
+ * dari sesi aktif tidak mendominasi (percakapan berjalan sudah dikirim utuh
+ * sebagai riwayat pesan).
+ */
+export function retrieveContext(
+  query: string,
+  sessions: ChatSession[],
+  options: { topK?: number; minScore?: number; excludeSessionId?: string; maxCharsPerChunk?: number } = {}
+): RetrievalResult {
+  const { topK = 4, minScore = 0.05, excludeSessionId, maxCharsPerChunk = 420 } = options;
+  const source = excludeSessionId ? sessions.filter((s) => s.id !== excludeSessionId) : sessions;
+  const ranked = scoreChunks(query, buildRagChunks(source)).filter((chunk) => chunk.score >= minScore);
+  const chunks = ranked.slice(0, topK);
+  const contextText = chunks
+    .map((chunk, index) => {
+      const when = chunk.createdAt.slice(0, 10);
+      const who = chunk.role === 'user' ? 'HRD' : 'Asisten';
+      const text = chunk.text.length > maxCharsPerChunk ? `${chunk.text.slice(0, maxCharsPerChunk)}…` : chunk.text;
+      return `[${index + 1}] (${when} · ${chunk.sessionTitle}) ${who}: ${text}`;
+    })
+    .join('\n');
+  return { chunks, contextText };
+}
+
+/** System prompt: persona HRIS + konteks RAG + konteks data agregat (opsional). */
+export function buildChatSystemPrompt(params: {
+  contextText: string;
+  dataContext?: string;
+  userName?: string;
+  today?: string;
+}): string {
+  const lines = [
+    'Anda "Asisten HRIS SBUM", asisten untuk tim HRD/Admin PT Sinar Bunga Mas.',
+    'Jawab dalam bahasa Indonesia yang ringkas, jelas, dan praktis. Gunakan poin-poin bila membantu.',
+    `Tanggal hari ini: ${params.today ?? new Date().toISOString().slice(0, 10)}.`,
+  ];
+  if (params.userName) {
+    lines.push(`Pengguna yang sedang bertanya: ${params.userName} (peran HRD/Admin).`);
+  }
+  if (params.dataContext) {
+    lines.push(
+      '',
+      'Ringkasan data HRIS saat ini (agregat, tanpa data pribadi karyawan):',
+      params.dataContext
+    );
+  }
+  if (params.contextText) {
+    lines.push(
+      '',
+      'Konteks dari histori percakapan lama (RAG). Pakai bila relevan, dan sebutkan bila Anda mengutipnya:',
+      params.contextText
+    );
+  } else {
+    lines.push('', 'Tidak ada potongan histori lama yang relevan untuk pertanyaan ini.');
+  }
+  lines.push(
+    '',
+    'Aturan: jangan mengarang angka atau kebijakan yang tidak ada di konteks. Bila informasi tidak tersedia,',
+    'katakan apa adanya dan sebutkan data apa yang perlu dibuka di aplikasi (mis. Panel HRD -> Payroll).',
+    'Jangan pernah membocorkan NIK, nomor rekening, NPWP, atau dokumen pribadi karyawan.'
+  );
+  return lines.join('\n');
+}
+
+export function createId(prefix = 'id'): string {
+  const cryptoRef = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  if (cryptoRef?.randomUUID) return `${prefix}_${cryptoRef.randomUUID()}`;
+  return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** Judul sesi dari pesan pertama, dipotong agar rapi di daftar histori. */
+export function buildSessionTitle(content: string, maxChars = 48): string {
+  const clean = (content ?? '').replace(/\s+/g, ' ').trim();
+  if (!clean) return 'Percakapan baru';
+  return clean.length > maxChars ? `${clean.slice(0, maxChars - 1)}…` : clean;
+}
+
+export function createChatSession(firstMessage?: string): ChatSession {
+  const now = new Date().toISOString();
+  return {
+    id: createId('sesi'),
+    title: firstMessage ? buildSessionTitle(firstMessage) : 'Percakapan baru',
+    createdAt: now,
+    updatedAt: now,
+    messages: [],
+  };
+}
+
+/** Simpan sesi terbaru di depan, buang yang paling lama, batasi pesan per sesi. */
+export function trimSessions(sessions: ChatSession[], maxSessions = MAX_SESSIONS): ChatSession[] {
+  const cleaned = sessions
+    .filter((session) => session && session.id)
+    .map((session) => ({
+      ...session,
+      messages: session.messages.slice(-MAX_MESSAGES_PER_SESSION),
+    }))
+    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
+  return cleaned.slice(0, maxSessions);
+}
+
+function defaultStore(): KeyValueStore | null {
+  try {
+    const store = (globalThis as { localStorage?: KeyValueStore }).localStorage;
+    return store ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadChatSessions(store: KeyValueStore | null = defaultStore()): ChatSession[] {
+  if (!store) return [];
+  try {
+    const raw = store.getItem(CHAT_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const sessions: ChatSession[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const record = item as Partial<ChatSession>;
+      if (typeof record.id !== 'string' || !Array.isArray(record.messages)) continue;
+      const messages: ChatMessage[] = [];
+      for (const message of record.messages) {
+        if (!message || typeof message !== 'object') continue;
+        const candidate = message as Partial<ChatMessage>;
+        if (typeof candidate.content !== 'string') continue;
+        if (candidate.role !== 'user' && candidate.role !== 'assistant') continue;
+        messages.push({
+          id: typeof candidate.id === 'string' ? candidate.id : createId('msg'),
+          role: candidate.role,
+          content: candidate.content,
+          createdAt: typeof candidate.createdAt === 'string' ? candidate.createdAt : new Date().toISOString(),
+        });
+      }
+      sessions.push({
+        id: record.id,
+        title: typeof record.title === 'string' && record.title.trim() ? record.title : 'Percakapan baru',
+        createdAt: typeof record.createdAt === 'string' ? record.createdAt : new Date().toISOString(),
+        updatedAt: typeof record.updatedAt === 'string' ? record.updatedAt : new Date().toISOString(),
+        messages,
+      });
+    }
+    return trimSessions(sessions);
+  } catch {
+    return [];
+  }
+}
+
+export function saveChatSessions(
+  sessions: ChatSession[],
+  store: KeyValueStore | null = defaultStore()
+): ChatSession[] {
+  const trimmed = trimSessions(sessions);
+  try {
+    store?.setItem(CHAT_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    /* kuota penuh: histori tetap hidup di memori sesi ini */
+  }
+  return trimmed;
+}

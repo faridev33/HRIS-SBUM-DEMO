@@ -981,6 +981,7 @@ export type MainTab =
   | 'pengajuan'
   | 'dokumen'
   | 'hrd'
+  | 'ai'
   | 'pengaturan';
 export type SubmissionSubTab = 'izin' | 'lembur' | 'shift' | 'exit';
 export type DocumentSubTab = 'slip' | 'pkwt';
