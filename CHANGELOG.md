@@ -9,6 +9,10 @@ Nomor versi di sini **harus sama** dengan `APP_VERSION` di `src/utils/appVersion
 
 Alur rilis dan rollback: lihat [MANUAL-VERSI-DAN-ROLLBACK.md](MANUAL-VERSI-DAN-ROLLBACK.md).
 
+## [1.0.4] - 2026-12-13
+
+- feat(ai): asisten bisa mengajukan pembuatan akun karyawan lewat chat (format Nama | email | Divisi | Jabatan atau bahasa alami) dengan kartu konfirmasi, validasi, dan kata sandi otomatis
+
 ## [1.0.3] - 2026-12-13
 
 - feat(ai): jawaban asisten dirender sebagai Markdown (tebal, daftar, blok kode, kutipan, tabel GFM) lewat parser lokal tanpa HTML mentah
