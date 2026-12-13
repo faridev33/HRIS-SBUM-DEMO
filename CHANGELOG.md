@@ -9,6 +9,10 @@ Nomor versi di sini **harus sama** dengan `APP_VERSION` di `src/utils/appVersion
 
 Alur rilis dan rollback: lihat [MANUAL-VERSI-DAN-ROLLBACK.md](MANUAL-VERSI-DAN-ROLLBACK.md).
 
+## [1.0.1] - 2026-12-13
+
+- feat(ai): navbar HRD (Panel Admin/Panel HRD/AI/Pengaturan), panel AI dengan chatbot plus histori RAG, dan Pengaturan -> Asisten AI untuk base, API key, serta model (cek base dan daftar model otomatis)
+
 ## [Belum dirilis]
 
 - Belum ada perubahan setelah basis versi 1.0.0.
