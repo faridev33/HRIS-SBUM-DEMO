@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Calculator,
   IdCard,
@@ -11,7 +11,15 @@ import {
 import { useHris } from '../../context/HrisContext';
 import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
 import { BOOTSTRAP_ADMIN_EMAIL } from '../../utils/mediaCompression';
-import { PAYOUT_STATUS_LABELS, evaluateEmployeeDeletion, formatRupiah } from '../../utils/hrisLogic';
+import {
+  PAYOUT_STATUS_LABELS,
+  calculatePayslip,
+  evaluateEmployeeDeletion,
+  formatRupiah,
+  mergePayrollSettings,
+} from '../../utils/hrisLogic';
+import { loadPeriodIncomes } from '../../utils/periodIncomeStore';
+import type { EmployeePeriodIncome } from '../../types/hris';
 import { DeleteEmployeeModal } from './DeleteEmployeeModal';
 
 interface NonaktifEmployeePanelProps {
@@ -40,9 +48,15 @@ export function NonaktifEmployeePanel({
     currentUser,
     employees,
     divisions,
+    attendance,
+    overtimes,
+    payrollSettings,
+    payslipComponents,
     toggleEmployeeActive,
     deleteEmployee,
     userPayrollConfigs,
+    wibNow,
+    leaves,
   } = useHris();
 
   const [search, setSearch] = useState('');
@@ -51,6 +65,25 @@ export function NonaktifEmployeePanel({
   const [deletingEmployee, setDeletingEmployee] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [activatingUid, setActivatingUid] = useState<string | null>(null);
+
+  const periodKey = wibNow.periodKey;
+  const periodLabel = wibNow.periodLabel;
+  const mergedSettings = useMemo(() => mergePayrollSettings(payrollSettings), [payrollSettings]);
+  const [periodIncomes, setPeriodIncomes] = useState<EmployeePeriodIncome[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    loadPeriodIncomes(periodKey)
+      .then((rows) => {
+        if (active) setPeriodIncomes(rows);
+      })
+      .catch(() => {
+        if (active) setPeriodIncomes([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [periodKey]);
 
   const inactiveCount = useMemo(() => employees.filter((e) => !e.active).length, [employees]);
 
@@ -70,6 +103,39 @@ export function NonaktifEmployeePanel({
       })
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [employees, search, divisionFilter]);
+
+  // Angka di tabel adalah slip periode berjalan — bukan gaji kontrak. Gaji kehadiran,
+  // tunjangan, PPh 21, dan take home mengikuti absensi, tanggal resign, dan status
+  // pencairan, sehingga sama persis dengan Slip Gaji & Kertas Kerja PPh 21.
+  const rowsWithSlip = useMemo(
+    () =>
+      filteredEmployees.map((emp) => ({
+        emp,
+        slip: calculatePayslip(
+          emp,
+          periodKey,
+          periodLabel,
+          attendance,
+          overtimes,
+          payslipComponents,
+          mergedSettings,
+          userPayrollConfigs[emp.uid],
+          periodIncomes,
+          leaves
+        ),
+      })),
+    [
+      filteredEmployees,
+      periodKey,
+      periodLabel,
+      attendance,
+      overtimes,
+      payslipComponents,
+      mergedSettings,
+      userPayrollConfigs,
+      periodIncomes,
+    ]
+  );
 
   const handleReactivate = async (emp: (typeof employees)[number]) => {
     if (activatingUid) return;
@@ -116,7 +182,9 @@ export function NonaktifEmployeePanel({
         <div>
           <h2 className="text-base font-extrabold text-[#0B2453]">User Nonaktif</h2>
           <p className="text-xs text-slate-500">
-            {inactiveCount} akun tidak aktif. Gaji, slip, dan PPh 21 tetap bisa dilihat &amp; dihitung.
+            {inactiveCount} akun tidak aktif. Kolom gaji di bawah adalah slip{' '}
+            <span className="font-bold text-[#0B2453]">{periodLabel}</span> (gaji kehadiran,
+            tunjangan, PPh 21, dan take home), bukan gaji kontrak.
           </p>
         </div>
         <button
@@ -173,7 +241,7 @@ export function NonaktifEmployeePanel({
 
       {filteredEmployees.length > 0 && (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1100px] text-left text-xs sm:text-sm">
+          <table className="w-full min-w-[1320px] text-left text-xs sm:text-sm">
             <thead>
               <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wide text-slate-500 font-bold">
                 <th className="py-2.5 px-3">NIK</th>
@@ -182,19 +250,16 @@ export function NonaktifEmployeePanel({
                 <th className="py-2.5 px-3 text-right">Gaji Pokok</th>
                 <th className="py-2.5 px-3 text-right">Tunjangan</th>
                 <th className="py-2.5 px-3 text-right">Total Bruto</th>
+                <th className="py-2.5 px-3 text-right">PPh 21</th>
+                <th className="py-2.5 px-3 text-right">Diterima</th>
                 <th className="py-2.5 px-3">Status Pencairan</th>
                 <th className="py-2.5 px-3">Kontrak</th>
                 <th className="py-2.5 px-3 text-right">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredEmployees.map((emp) => {
-                const allowance =
-                  (emp.positionAllowance ?? 0) + (emp.mealTransportAllowance ?? 0);
-                const gross = (emp.baseSalary ?? 0) + allowance;
-                const payoutStatus =
-                  userPayrollConfigs[emp.uid]?.payoutStatus ??
-                  (emp.active ? 'active' : 'resign_hold');
+              {rowsWithSlip.map(({ emp, slip }) => {
+                const payoutStatus = slip.payoutStatus ?? 'active';
                 const del = evaluateEmployeeDeletion({
                   actorUid: currentUser?.uid ?? '',
                   actorRole: currentUser?.role,
@@ -233,14 +298,33 @@ export function NonaktifEmployeePanel({
                         {emp.division}
                       </span>
                     </td>
-                    <td className="py-3 px-3 text-right font-mono font-bold text-slate-900 whitespace-nowrap tabular-nums">
-                      {formatRupiah(emp.baseSalary ?? 0)}
+                    <td className="py-3 px-3 text-right whitespace-nowrap tabular-nums">
+                      <div className="font-mono font-bold text-slate-900">
+                        {formatRupiah(slip.earnedBasePay)}
+                      </div>
+                      <div className="text-[10px] text-slate-400 font-sans">
+                        Kontrak {formatRupiah(emp.baseSalary ?? 0)}
+                      </div>
                     </td>
                     <td className="py-3 px-3 text-right font-mono text-slate-700 whitespace-nowrap tabular-nums">
-                      {formatRupiah(allowance)}
+                      {formatRupiah(slip.allowanceTotal)}
                     </td>
                     <td className="py-3 px-3 text-right font-mono font-extrabold text-[#0B2453] whitespace-nowrap tabular-nums">
-                      {formatRupiah(gross)}
+                      {formatRupiah(slip.grossPay)}
+                    </td>
+                    <td className="py-3 px-3 text-right whitespace-nowrap tabular-nums">
+                      <div className="font-mono font-bold text-rose-700">
+                        {formatRupiah(slip.pph21)}
+                      </div>
+                      <div className="text-[10px] text-slate-500">
+                        {slip.pph21Method === 'pasal17'
+                          ? 'Pasal 17'
+                          : `${slip.pph21Ter ?? 'TER'} · ${slip.pph21Ptkp ?? '-'}`}
+                        {emp.npwpNumber?.trim() ? '' : ' · non-NPWP +20%'}
+                      </div>
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono font-extrabold text-emerald-700 whitespace-nowrap tabular-nums">
+                      {formatRupiah(slip.netPay)}
                     </td>
                     <td className="py-3 px-3 whitespace-nowrap">
                       <span

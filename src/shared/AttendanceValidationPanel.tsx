@@ -131,13 +131,36 @@ export function AttendanceValidationPanel({
     status: 'Valid' | 'Ditolak'
   ) => {
     if (busyId) return;
+    const record = attendance.find((item) => item.id === recordId);
+    if (record && (record.adminValidationStatus ?? 'Menunggu') !== 'Menunggu') {
+      onShowToast?.('Validasi absensi ini sudah final dan tidak bisa diubah lagi.');
+      return;
+    }
+    if (status === 'Valid') {
+      const lanjut = window.confirm(
+        `Validasi absensi ${employeeName} sebagai Valid? Foto selfie masuk/pulang akan DIHAPUS PERMANEN dan keputusan ini tidak bisa dibatalkan.`
+      );
+      if (!lanjut) return;
+    } else {
+      const alasan = window.prompt(
+        `Alasan menolak absensi ${employeeName}:`,
+        'Foto atau GPS tidak sesuai'
+      );
+      if (alasan === null) return;
+      setBusyId(recordId);
+      try {
+        await validateAttendance(recordId, status, alasan.trim() || 'Foto atau GPS tidak sesuai');
+        onShowToast?.(`Absensi ${employeeName} ditolak.`);
+      } catch (err) {
+        onShowToast?.(err instanceof Error ? err.message : 'Gagal menyimpan validasi absensi.');
+      } finally {
+        setBusyId(null);
+      }
+      return;
+    }
     setBusyId(recordId);
     try {
-      await validateAttendance(
-        recordId,
-        status,
-        status === 'Ditolak' ? 'Foto atau GPS tidak sesuai' : undefined
-      );
+      await validateAttendance(recordId, status, undefined);
       onShowToast?.(
         status === 'Valid'
           ? `Absensi ${employeeName} divalidasi Valid.`
@@ -427,7 +450,12 @@ export function AttendanceValidationPanel({
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
-                            disabled={isBusy}
+                            disabled={isBusy || (valStatus ?? 'Menunggu') !== 'Menunggu'}
+                            title={
+                              (valStatus ?? 'Menunggu') !== 'Menunggu'
+                                ? 'Validasi sudah final'
+                                : undefined
+                            }
                             onClick={() => void handleValidate(rec.id, rec.employeeName, 'Valid')}
                             className={`h-7 px-2.5 rounded-lg text-white text-[10px] font-bold inline-flex items-center gap-1 disabled:opacity-60 cursor-pointer ${
                               valStatus === 'Valid'
@@ -439,7 +467,12 @@ export function AttendanceValidationPanel({
                           </button>
                           <button
                             type="button"
-                            disabled={isBusy}
+                            disabled={isBusy || (valStatus ?? 'Menunggu') !== 'Menunggu'}
+                            title={
+                              (valStatus ?? 'Menunggu') !== 'Menunggu'
+                                ? 'Validasi sudah final'
+                                : undefined
+                            }
                             onClick={() => void handleValidate(rec.id, rec.employeeName, 'Ditolak')}
                             className={`h-7 px-2.5 rounded-lg text-white text-[10px] font-bold inline-flex items-center gap-1 disabled:opacity-60 cursor-pointer ${
                               valStatus === 'Ditolak'

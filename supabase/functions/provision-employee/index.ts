@@ -186,8 +186,6 @@ Deno.serve(async (req) => {
         contract_signed: false,
         contract_signed_at: null,
         base_salary: asNonNegNumber(rawEmp.baseSalary, 500_000_000, 0),
-        position_allowance: asNonNegNumber(rawEmp.positionAllowance, 200_000_000, 0),
-        meal_transport_allowance: asNonNegNumber(rawEmp.mealTransportAllowance, 100_000_000, 0),
         leave_quota: asNonNegNumber(rawEmp.leaveQuota, 60, 12),
         photo_url: asTrimmedString(rawEmp.photoUrl, 2_800_000),
         is_active: true,

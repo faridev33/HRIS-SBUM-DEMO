@@ -52,8 +52,6 @@ interface ContractFormState {
   joinDate: string;
   contractEnd: string;
   baseSalary: string;
-  positionAllowance: string;
-  mealTransportAllowance: string;
   leaveQuota: string;
   contractSigned: boolean;
   contractSignedAt: string;
@@ -77,8 +75,6 @@ function buildInitialContractForm(
     joinDate: emp.joinDate,
     contractEnd: emp.contractEnd,
     baseSalary: String(emp.baseSalary ?? 0),
-    positionAllowance: String(emp.positionAllowance ?? 0),
-    mealTransportAllowance: String(emp.mealTransportAllowance ?? 0),
     leaveQuota: String(emp.leaveQuota ?? 12),
     contractSigned: Boolean(emp.contractSigned),
     contractSignedAt: emp.contractSignedAt ?? '',
@@ -102,7 +98,7 @@ const selectClass = `${inputClass} font-semibold`;
 
 /**
  * Halaman Editor PKO / PKWT per Karyawan (Admin HRD):
- * Mengedit jenis kontrak, masa berlaku, penempatan, gaji pokok/tunjangan,
+ * Mengedit jenis kontrak, masa berlaku, penempatan, gaji pokok,
  * hak cuti tahunan, serta status tanda tangan digital + pratinjau dokumen.
  */
 export function AdminUserContractDetailPage({
@@ -148,8 +144,6 @@ export function AdminUserContractDetailPage({
   );
 
   const baseSalaryNum = parseMoney(form.baseSalary, 500_000_000);
-  const positionAllowanceNum = parseMoney(form.positionAllowance, 200_000_000);
-  const mealAllowanceNum = parseMoney(form.mealTransportAllowance, 100_000_000);
   const leaveQuotaNum = Math.min(60, Math.max(0, Math.trunc(Number(form.leaveQuota || '0')) || 0));
 
   const remainingDays = useMemo(
@@ -171,8 +165,6 @@ export function AdminUserContractDetailPage({
     form.joinDate !== employee.joinDate ||
     form.contractEnd !== employee.contractEnd ||
     baseSalaryNum !== employee.baseSalary ||
-    positionAllowanceNum !== employee.positionAllowance ||
-    mealAllowanceNum !== employee.mealTransportAllowance ||
     leaveQuotaNum !== (employee.leaveQuota ?? 12) ||
     form.contractSigned !== Boolean(employee.contractSigned) ||
     form.contractSignedAt.trim() !== (employee.contractSignedAt ?? '');
@@ -282,12 +274,6 @@ export function AdminUserContractDetailPage({
     if (form.joinDate !== employee.joinDate) next.joinDate = form.joinDate;
     if (form.contractEnd !== employee.contractEnd) next.contractEnd = form.contractEnd;
     if (baseSalaryNum !== employee.baseSalary) next.baseSalary = baseSalaryNum;
-    if (positionAllowanceNum !== employee.positionAllowance) {
-      next.positionAllowance = positionAllowanceNum;
-    }
-    if (mealAllowanceNum !== employee.mealTransportAllowance) {
-      next.mealTransportAllowance = mealAllowanceNum;
-    }
     if (rawQuota !== (employee.leaveQuota ?? 12)) next.leaveQuota = rawQuota;
 
     const signedAtClean = form.contractSigned
@@ -322,12 +308,10 @@ export function AdminUserContractDetailPage({
     }
 
     setSaving(true);
+    let contractDocSaved = false;
     try {
-      let syncedSchedules = 0;
-      if (Object.keys(next).length > 0) {
-        const res = await updateEmployeeProfile(employee.uid, next);
-        syncedSchedules = res.syncedSchedules;
-      }
+      // Simpan teks perjanjian lebih dahulu: bila ini gagal, data kepegawaian tidak
+      // terlanjur berubah sehingga kontrak tidak pernah setengah tersimpan.
       let localOnly = false;
       if (isContractDocDirty) {
         const docRes = await saveEmployeeContractDocument(employee.uid, {
@@ -340,7 +324,13 @@ export function AdminUserContractDetailPage({
           onShowToast(docRes.error ?? 'Gagal menyimpan teks perjanjian.');
           return;
         }
+        contractDocSaved = true;
         localOnly = Boolean(docRes.localOnly);
+      }
+      let syncedSchedules = 0;
+      if (Object.keys(next).length > 0) {
+        const res = await updateEmployeeProfile(employee.uid, next);
+        syncedSchedules = res.syncedSchedules;
       }
       onShowToast(
         `Perjanjian ${next.contractType ?? form.contractType} untuk ${cleanName} berhasil disimpan.${
@@ -348,7 +338,11 @@ export function AdminUserContractDetailPage({
         }${localOnly ? ' (Teks perjanjian tersimpan lokal; deploy firestore.rules untuk sinkronisasi antar perangkat.)' : ''}`
       );
     } catch {
-      onShowToast('Gagal menyimpan perubahan PKO/PKWT. Periksa koneksi atau izin Firestore.');
+      onShowToast(
+        contractDocSaved
+          ? 'Teks perjanjian sudah tersimpan, tetapi data kepegawaian gagal diperbarui. Periksa koneksi lalu simpan ulang.'
+          : 'Gagal menyimpan perubahan PKO/PKWT. Periksa koneksi atau izin Firestore.'
+      );
     } finally {
       setSaving(false);
     }
@@ -675,47 +669,6 @@ export function AdminUserContractDetailPage({
                 <span className="block text-[10px] text-slate-500">0 sampai 60 hari kerja / tahun</span>
               </label>
 
-              <label className="space-y-1.5">
-                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                  Tunjangan Jabatan
-                </span>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={formatThousands(form.positionAllowance)}
-                  onChange={(e) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      positionAllowance: e.target.value.replace(/[^0-9]/g, ''),
-                    }))
-                  }
-                  className={`${inputClass} font-mono font-bold`}
-                />
-                <span className="block text-[10px] text-slate-500">
-                  {formatRupiah(positionAllowanceNum)}
-                </span>
-              </label>
-
-              <label className="space-y-1.5">
-                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                  Uang Makan &amp; Transport
-                </span>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={formatThousands(form.mealTransportAllowance)}
-                  onChange={(e) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      mealTransportAllowance: e.target.value.replace(/[^0-9]/g, ''),
-                    }))
-                  }
-                  className={`${inputClass} font-mono font-bold`}
-                />
-                <span className="block text-[10px] text-slate-500">
-                  {formatRupiah(mealAllowanceNum)}
-                </span>
-              </label>
             </div>
           </section>
 

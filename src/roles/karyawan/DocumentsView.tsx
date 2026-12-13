@@ -3,7 +3,9 @@ import {
   AlertTriangle,
   Banknote,
   CheckCircle2,
+  Clock3,
   FileBadge2,
+  Image as ImageIcon,
   Pencil,
   PenTool,
   Printer,
@@ -16,9 +18,17 @@ import {
   buildRecentPayslipPeriods,
   calculatePayslip,
   contractTypeFullLabel,
+  formatIndonesianDateFromIso,
   formatRupiah,
 } from '../../utils/hrisLogic';
 import { loadPeriodIncomes } from '../../utils/periodIncomeStore';
+import {
+  formatPayrollPayoutBank,
+  payrollPayoutAmountDiffers,
+  resolvePayrollPayoutState,
+} from '../../utils/payrollPayout';
+import { usePayrollPayout } from '../../shared/usePayrollPayout';
+import { ImageZoomModal } from '../../shared/ImageZoomModal';
 import { SbumBadgeIcon } from '../../shared/SbumLogo';
 
 interface DocumentsViewProps {
@@ -42,6 +52,7 @@ export function DocumentsView({
     wibNow,
     signContract,
     shiftTemplateFor,
+    leaves,
   } = useHris();
 
   const payslipPeriods = useMemo(
@@ -57,6 +68,12 @@ export function DocumentsView({
   const [signing, setSigning] = useState(false);
   const [signError, setSignError] = useState<string | null>(null);
   const [periodIncomes, setPeriodIncomes] = useState<EmployeePeriodIncome[]>([]);
+  const [proofOpen, setProofOpen] = useState(false);
+  const {
+    payout,
+    state: payoutLoad,
+    retry: retryPayout,
+  } = usePayrollPayout(currentUser?.uid ?? '', selectedPeriod.key);
 
   useEffect(() => {
     let active = true;
@@ -72,6 +89,10 @@ export function DocumentsView({
     };
   }, [selectedPeriod.key]);
 
+  useEffect(() => {
+    setProofOpen(false);
+  }, [selectedPeriod.key]);
+
   const payslip = useMemo(() => {
     if (!currentUser) return null;
     return calculatePayslip(
@@ -83,7 +104,8 @@ export function DocumentsView({
       payslipComponents,
       payrollSettings,
       userPayrollConfigs[currentUser.uid],
-      periodIncomes
+      periodIncomes,
+      leaves
     );
   }, [
     currentUser,
@@ -97,6 +119,16 @@ export function DocumentsView({
     periodIncomes,
   ]);
   if (!currentUser || !payslip) return null;
+
+  const payoutState =
+    payoutLoad === 'ready'
+      ? resolvePayrollPayoutState({
+          netPay: payslip.netPay,
+          payoutStatus: payslip.payoutStatus,
+          payout,
+        })
+      : null;
+  const payoutDiffers = payout ? payrollPayoutAmountDiffers(payout, payslip.netPay) : false;
 
   const contractDoc =
     employeeContracts[currentUser.uid] ?? buildDefaultContractDocument(currentUser);
@@ -182,6 +214,122 @@ export function DocumentsView({
             </div>
           </div>
 
+          {/* Bukti transfer gaji periode terpilih (tercetak di slip). */}
+          {payoutLoad === 'loading' && (
+            <div className="no-print rounded-2xl border border-slate-300 bg-slate-50 px-4 py-3 text-xs text-slate-700">
+              <div className="flex items-center gap-1.5 text-sm font-extrabold">
+                <Clock3 className="w-4 h-4 shrink-0 text-slate-500" />
+                <span>Memuat status transfer gaji {selectedPeriod.label}...</span>
+              </div>
+            </div>
+          )}
+
+          {payoutLoad === 'error' && (
+            <div className="rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-950">
+              <div className="flex items-center gap-1.5 text-sm font-extrabold">
+                <Clock3 className="w-4 h-4 shrink-0 text-rose-600" />
+                <span>Status transfer gaji {selectedPeriod.label} tidak dapat dimuat</span>
+              </div>
+              <p className="mt-1 font-semibold">
+                Jangan anggap gaji belum ditransfer. Muat ulang status atau hubungi Admin HRD
+                untuk memastikan pencatatan transfernya.
+              </p>
+              <button
+                type="button"
+                onClick={retryPayout}
+                className="no-print mt-2 h-8 px-3 rounded-lg border border-rose-300 bg-white hover:bg-rose-100 text-rose-800 text-[11px] font-extrabold cursor-pointer"
+              >
+                Coba Lagi
+              </button>
+            </div>
+          )}
+
+          {payoutState === 'paid' && payout && (
+            <div className="rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3.5 text-xs text-emerald-950">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-1.5 text-sm font-extrabold">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                    <span>Gaji {selectedPeriod.label} sudah ditransfer</span>
+                  </div>
+                  <div className="font-semibold text-emerald-900">
+                    {formatRupiah(payout.amount)} &bull;{' '}
+                    {formatIndonesianDateFromIso(payout.paidDate)} &bull;{' '}
+                    {formatPayrollPayoutBank(payout)}
+                  </div>
+                  {payout.bankAccountName && (
+                    <div className="text-[11px] text-emerald-800">
+                      Rekening a.n. {payout.bankAccountName}
+                    </div>
+                  )}
+                  {payout.transferRef && (
+                    <div className="text-[11px] text-emerald-800">
+                      Referensi transfer:{' '}
+                      <span className="font-mono font-bold">{payout.transferRef}</span>
+                    </div>
+                  )}
+                  {payout.note && (
+                    <div className="text-[11px] text-emerald-800">Catatan HRD: {payout.note}</div>
+                  )}
+                  {payoutDiffers && (
+                    <div className="mt-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900">
+                      Nominal slip saat ini {formatRupiah(payslip.netPay)} berbeda dari nominal
+                      yang ditransfer {formatRupiah(payout.amount)}. Bukti transfer tetap memakai
+                      nominal saat transfer.
+                    </div>
+                  )}
+                </div>
+                {payout.proofUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setProofOpen(true)}
+                    className="no-print shrink-0 h-9 px-3 rounded-xl border border-emerald-400 bg-white hover:bg-emerald-100 text-emerald-900 text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    <span>Lihat Bukti</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {payoutLoad === 'ready' && payoutState === 'unpaid' && (
+            <div className="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+              <div className="flex items-center gap-1.5 text-sm font-extrabold">
+                <Clock3 className="w-4 h-4 shrink-0 text-amber-600" />
+                <span>Belum ada bukti transfer gaji {selectedPeriod.label}</span>
+              </div>
+              <p className="mt-1 font-semibold">
+                HRD belum mencatat transfer untuk periode ini. Bila gaji sudah masuk rekening,
+                hubungi Admin HRD agar statusnya diperbarui.
+              </p>
+            </div>
+          )}
+
+          {payoutLoad === 'ready' && payoutState === 'not_applicable' && (
+            <div className="rounded-2xl border border-slate-300 bg-slate-50 px-4 py-3 text-xs text-slate-700">
+              <div className="font-extrabold">
+                Tidak ada transfer gaji pada periode {selectedPeriod.label}
+              </div>
+              <p className="mt-1">
+                Slip periode ini Rp 0
+                {payslip.payoutStatus === 'resign_hold' || payslip.payoutStatus === 'batal_join'
+                  ? ` (status ${PAYOUT_STATUS_LABELS[payslip.payoutStatus]})`
+                  : ''}
+                , sehingga tidak ada Take Home Pay yang ditransfer.
+              </p>
+            </div>
+          )}
+
+          {proofOpen && payout?.proofUrl && (
+            <ImageZoomModal
+              src={payout.proofUrl}
+              title={`Bukti Transfer Gaji — ${selectedPeriod.label}`}
+              alt={`Bukti transfer gaji ${currentUser.name} ${selectedPeriod.label}`}
+              onClose={() => setProofOpen(false)}
+            />
+          )}
+
           {/* Employee Summary */}
           {(payslip.payoutStatus === 'resign_hold' || payslip.payoutStatus === 'batal_join') && (
             <div className="rounded-2xl bg-amber-50 border border-amber-300 px-4 py-3 text-xs font-semibold text-amber-900">
@@ -210,8 +358,19 @@ export function DocumentsView({
                 {payslip.attendanceDays}/{payslip.workDaysTarget} hari ({formatRupiah(payslip.dailyBaseRate)}/hadir) &bull; Lembur {payslip.overtimeHours}j
               </div>
             </div>
+            <div>
+              <div className="text-slate-500">Gaji Pokok / Bln</div>
+              <div className="font-mono font-bold text-[#0B2453] mt-0.5 tabular-nums">
+                {formatRupiah(payslip.baseSalary)}
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-500">Total Tunjangan / Bln</div>
+              <div className="font-mono font-bold text-emerald-700 mt-0.5 tabular-nums">
+                {formatRupiah(payslip.allowanceTotal)}
+              </div>
+            </div>
           </div>
-
           {/* Earnings & Deductions */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             <div className="rounded-2xl border border-slate-200/80 p-4 space-y-2.5">
@@ -268,7 +427,15 @@ export function DocumentsView({
                 Take Home Pay (Gaji Bersih Diterima)
               </div>
               <div className="text-[11px] text-slate-200">
-                Transfer Payroll Otomatis &bull; PT Sinar Bunga Mas
+                {payoutLoad === 'loading'
+                  ? 'Memuat status transfer...'
+                  : payoutLoad === 'error'
+                    ? 'Status transfer tidak dapat dimuat'
+                    : payoutState === 'paid' && payout
+                      ? `Sudah ditransfer ${formatIndonesianDateFromIso(payout.paidDate)} • ${formatPayrollPayoutBank(payout)}`
+                      : payoutState === 'unpaid'
+                        ? 'Belum ditransfer — menunggu pencatatan HRD'
+                        : 'Tidak ada transfer pada periode ini'}
               </div>
             </div>
             <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-[#F5D36C]">
@@ -299,11 +466,20 @@ export function DocumentsView({
                   <span>Edit PKO/PKWT Karyawan</span>
                 </button>
               )}
-              {!currentUser.contractSigned && (
+              {!currentUser.contractSigned && employeeContracts[currentUser.uid] && (
                 <button
                   type="button"
                   disabled={signing}
-                  onClick={() => void handleSignContract()}
+                  onClick={() => {
+                    if (
+                      !window.confirm(
+                        'Tanda tangani perjanjian kerja secara elektronik? Tanda tangan tidak dapat dibatalkan dari aplikasi.'
+                      )
+                    ) {
+                      return;
+                    }
+                    void handleSignContract();
+                  }}
                   className="h-10 px-4 rounded-xl bg-gradient-to-r from-[#C69214] to-[#A6760B] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   <PenTool className="w-4 h-4" />
@@ -328,6 +504,12 @@ export function DocumentsView({
           )}
 
           {/* Pengingat cek TTD: hanya tampil selama kontrak belum ditandatangani. */}
+          {!currentUser.contractSigned && !employeeContracts[currentUser.uid] && (
+            <div className="no-print rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
+              Tombol tanda tangan digital aktif setelah Admin HRD menetapkan isi perjanjian kerja
+              Anda. Hubungi HRD bila kontrak belum bisa ditandatangani.
+            </div>
+          )}
           {!currentUser.contractSigned && (
             <div className="no-print grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div

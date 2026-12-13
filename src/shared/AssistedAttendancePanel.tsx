@@ -308,6 +308,10 @@ export function AssistedAttendancePanel({
       onShowToast?.(
         `Presensi ${mode === 'in' ? 'Masuk' : 'Pulang'} ${selectedEmployee.name} (${date}) berhasil dicatat.`
       );
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Presensi gagal disimpan. Periksa koneksi lalu coba lagi.'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -466,6 +470,7 @@ export function AssistedAttendancePanel({
                   <input
                     type="date"
                     value={date}
+                    max={wibNow.isoDate}
                     onChange={(e) => setDate(e.target.value)}
                     className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3 text-xs font-mono font-bold text-[#0B2453]"
                   />

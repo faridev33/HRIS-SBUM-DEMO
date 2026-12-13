@@ -12,7 +12,9 @@
     "lint": "tsc --noEmit",
     "test": "node scripts/run-utils-tests.mjs",
     "demo:sql": "node scripts/generate-demo-sql.mjs",
-    "demo:check": "node scripts/verify-demo-sql.mjs"
+    "demo:check": "node scripts/verify-demo-sql.mjs",
+    "push:check": "npx -y deno@2 check supabase/functions/_shared/webpush.ts supabase/functions/send-push/index.ts scripts/verify-send-push.ts && npx -y deno@2 run --allow-env --allow-import scripts/verify-send-push.ts",
+    "vapid:generate": "node scripts/generate-vapid-keys.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.2",

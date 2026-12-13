@@ -134,7 +134,8 @@ export function AdminDashboardView({
         payslipComponents,
         payrollSettings,
         userPayrollConfigs[emp.uid],
-        periodIncomes
+        periodIncomes,
+        leaves
       );
       return sum + slip.netPay;
     }, 0);
@@ -728,8 +729,12 @@ export function AdminDashboardView({
                     <button
                       type="button"
                       onClick={() =>
-                        void reviewLeave(lv.id, 'Disetujui').then(() =>
-                          onShowToast(`Izin/Cuti ${lv.employeeName} disetujui.`)
+                        void reviewLeave(lv.id, 'Disetujui').then((res) =>
+                          onShowToast(
+                            res.ok
+                              ? `Izin/Cuti ${lv.employeeName} disetujui.`
+                              : res.error ?? 'Gagal menyetujui izin/cuti.'
+                          )
                         )
                       }
                       className="h-9 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
@@ -739,8 +744,12 @@ export function AdminDashboardView({
                     <button
                       type="button"
                       onClick={() =>
-                        void reviewLeave(lv.id, 'Ditolak').then(() =>
-                          onShowToast(`Izin/Cuti ${lv.employeeName} ditolak.`)
+                        void reviewLeave(lv.id, 'Ditolak').then((res) =>
+                          onShowToast(
+                            res.ok
+                              ? `Izin/Cuti ${lv.employeeName} ditolak.`
+                              : res.error ?? 'Gagal menolak izin/cuti.'
+                          )
                         )
                       }
                       className="h-9 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
@@ -889,8 +898,12 @@ export function AdminDashboardView({
                   <button
                     type="button"
                     onClick={() =>
-                      void reviewExitClearance(ex.id, 'Disetujui').then(() =>
-                        onShowToast(`Exit Clearance ${ex.employeeName} difinalisasi.`)
+                      void reviewExitClearance(ex.id, 'Disetujui').then((res) =>
+                        onShowToast(
+                          res.ok
+                            ? `Exit Clearance ${ex.employeeName} difinalisasi.`
+                            : res.error ?? 'Gagal memfinalisasi exit clearance.'
+                        )
                       )
                     }
                     className="h-9 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"

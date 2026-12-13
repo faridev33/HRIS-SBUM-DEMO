@@ -93,8 +93,6 @@ interface NewEmployeeForm {
   emergencyContactName: string;
   emergencyContactPhone: string;
   baseSalary: string;
-  positionAllowance: string;
-  mealTransportAllowance: string;
 }
 
 function readImageFile(file: File): Promise<string> {
@@ -232,8 +230,6 @@ export function NewEmployeePage({
     emergencyContactName: '',
     emergencyContactPhone: '',
     baseSalary: String(initialComp.baseSalary),
-    positionAllowance: String(initialComp.positionAllowance),
-    mealTransportAllowance: String(initialComp.mealTransportAllowance),
   }));
 
   const [errors, setErrors] = useState<Partial<Record<keyof NewEmployeeForm, string>>>({});
@@ -279,16 +275,23 @@ export function NewEmployeePage({
 
   const handleDivisionChange = (nextDivision: Division) => {
     const comp = getDivisionCompensationDefaults(nextDivision || 'HRD');
-    setForm((prev) => ({
-      ...prev,
-      division: nextDivision,
-      supervisorUid: '',
-      role: nextDivision === 'HRD' || prev.role !== 'hrd' ? prev.role : 'employee',
-      contractType: comp.contractType,
-      baseSalary: String(comp.baseSalary),
-      positionAllowance: String(comp.positionAllowance),
-      mealTransportAllowance: String(comp.mealTransportAllowance),
-    }));
+    setForm((prev) => {
+      // Jangan timpa gaji/kontrak yang sudah diketik HRD: nilai bawaan hanya dipakai
+      // bila field masih sama dengan bawaan divisi sebelumnya.
+      const previousDefault = getDivisionCompensationDefaults(prev.division || 'HRD');
+      const salaryUntouched =
+        !prev.baseSalary || prev.baseSalary === String(previousDefault.baseSalary);
+      const contractUntouched =
+        !prev.contractType || prev.contractType === previousDefault.contractType;
+      return {
+        ...prev,
+        division: nextDivision,
+        supervisorUid: '',
+        role: nextDivision === 'HRD' || prev.role !== 'hrd' ? prev.role : 'employee',
+        contractType: contractUntouched ? comp.contractType : prev.contractType,
+        baseSalary: salaryUntouched ? String(comp.baseSalary) : prev.baseSalary,
+      };
+    });
     setErrors((prev) => {
       const next = { ...prev };
       delete next.division;
@@ -442,8 +445,6 @@ export function NewEmployeePage({
         phone: form.phone.trim(),
         address: form.address.trim(),
         baseSalary: parseMoney(form.baseSalary, 500_000_000),
-        positionAllowance: parseMoney(form.positionAllowance, 200_000_000),
-        mealTransportAllowance: parseMoney(form.mealTransportAllowance, 100_000_000),
         photoUrl: photoUrl || undefined,
         fullNameKtp: form.fullNameKtp.trim(),
         ktpNumber: sanitizeSixteenDigits(form.ktpNumber),
@@ -1242,13 +1243,14 @@ export function NewEmployeePage({
           {isSupervisorMode ? (
             <Section title="Kompensasi &amp; Slip Gaji" hint="Dikelola Admin HRD">
               <p className="text-xs text-slate-600 leading-relaxed rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
-                Komponen gaji pokok dan tunjangan otomatis memakai standar bawaan Divisi{' '}
-                <strong>{activeDivision}</strong> dan dapat disesuaikan kapan saja oleh Admin HRD.
+                Gaji pokok otomatis memakai standar bawaan Divisi{' '}
+                <strong>{activeDivision}</strong>. Tunjangan &amp; potongan khusus dikelola Admin HRD
+                lewat halaman penggajian karyawan.
               </p>
             </Section>
           ) : (
             <Section title="Kompensasi &amp; Slip Gaji" hint="Bawaan divisi, opsional">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 gap-3">
                 <Field
                   id="new-base-salary"
                   label="Gaji Pokok (Rp)"
@@ -1263,44 +1265,6 @@ export function NewEmployeePage({
                     value={formatThousands(form.baseSalary)}
                     onChange={(e) => setValue('baseSalary', e.target.value.replace(/[^0-9]/g, ''))}
                     className={`${errors.baseSalary ? inputErrorClass : inputClass} font-mono font-bold`}
-                  />
-                </Field>
-                <Field
-                  id="new-position-allowance"
-                  label="Tunjangan Jabatan (Rp)"
-                  required={false}
-                  hint={formatRupiah(Number(form.positionAllowance.replace(/[^0-9]/g, '') || 0))}
-                  error={errors.positionAllowance}
-                >
-                  <input
-                    id="new-position-allowance"
-                    type="text"
-                    inputMode="numeric"
-                    value={formatThousands(form.positionAllowance)}
-                    onChange={(e) =>
-                      setValue('positionAllowance', e.target.value.replace(/[^0-9]/g, ''))
-                    }
-                    className={`${errors.positionAllowance ? inputErrorClass : inputClass} font-mono font-bold`}
-                  />
-                </Field>
-                <Field
-                  id="new-meal-allowance"
-                  label="Tunjangan Makan &amp; Transport (Rp)"
-                  required={false}
-                  hint={formatRupiah(
-                    Number(form.mealTransportAllowance.replace(/[^0-9]/g, '') || 0)
-                  )}
-                  error={errors.mealTransportAllowance}
-                >
-                  <input
-                    id="new-meal-allowance"
-                    type="text"
-                    inputMode="numeric"
-                    value={formatThousands(form.mealTransportAllowance)}
-                    onChange={(e) =>
-                      setValue('mealTransportAllowance', e.target.value.replace(/[^0-9]/g, ''))
-                    }
-                    className={`${errors.mealTransportAllowance ? inputErrorClass : inputClass} font-mono font-bold`}
                   />
                 </Field>
               </div>

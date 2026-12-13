@@ -36,7 +36,8 @@ Aplikasi ini menyatukan seluruh alur tersebut dalam satu antarmuka web: karyawan
 - **Jadwal & shift** — template shift, jadwal per divisi, kalender jadwal, jam operasional divisi, dan izin tukar shift.
 - **Pengajuan** — izin/cuti dan lembur dengan persetujuan berjenjang (supervisor → HRD), beserta riwayat statusnya.
 - **Data & dokumen karyawan** — profil, unggahan KTP/KK, validasi dokumen, kontrak kerja (PKWT/PKO/PKWTT), panduan keluar/nonaktif, dan invoice klien.
-- **Payroll & pajak** — slip gaji per periode (bulan kalender atau cut-off), penghasilan periodik (THR/bonus), potongan BPJS & PPh 21, Kertas Kerja PPh 21, dan export Excel.
+- **Payroll & pajak** — slip gaji per periode (bulan kalender atau cut-off), penghasilan periodik (THR/bonus), potongan BPJS & PPh 21, Kertas Kerja PPh 21 dengan rekap bulanan (Januari–Desember, input tahun) dan total setahun penuh (biaya jabatan, PTKP/PKP, PPh Pasal 21 Desember), serta ekspor Excel/CSV per bulan atau setahun dengan cek-list kolom (termasuk Nama/Nomor REG, NPWP, data BPJS, dan rekap PPh 21) dan lembar rekap PTKP/TER.
+- **Bukti transfer gaji** — HRD menandai gaji periode yang sudah masuk rekening (nominal, tanggal, referensi bank, dan screenshot bukti opsional); karyawan melihat status **Sudah/Belum ditransfer** beserta tanggal, rekening tujuan, referensi, dan bukti gambar langsung di slip. Nominal & rekening disnapshot saat transfer agar bukti tidak berubah bila absensi dikoreksi. Setiap pencatatan, perubahan, dan pembatalan tercatat di riwayat audit (aktor + waktu).
 - **Tiga peran** — HRD/Admin, Supervisor, dan Karyawan, masing-masing dengan navigasi dan hak akses berbeda (ditegakkan RLS di database).
 - **Lain-lain** — mode gelap/terang, notifikasi & daftar tugas, telemetry penggunaan fungsi, dan dashboard monitoring 50 pengguna.
 
@@ -107,9 +108,17 @@ Nilai boleh disalin apa adanya dari dasbor Supabase — Vite memulihkan key yang
    2. `supabase/02-rls-seed.sql` — data master (divisi, shift, aturan payroll) + seluruh policy RLS. Bootstrap admin: `admin@demo.sbe.local`.
    3. `supabase/03-self-service.sql` — RPC aksi mandiri karyawan.
    4. `supabase/04-demo-accounts.sql` — **seeding 50 akun demo** + jadwal, presensi, cuti, lembur, dan tugas. Query terakhir pada berkas ini menampilkan ringkasan jumlah baris dan daftar akun.
+   5. `supabase/05-invoice-period-extras.sql` — migrasi tambahan untuk instalasi lama: kolom `period_extras` (nota tambahan invoice per periode, mis. peminjaman seragam). Skema segar dari `01-schema.sql` sudah memuat kolom ini; berkas ini idempoten.
+   6. `supabase/06-migrate-allowances-to-components.sql` — **wajib untuk database yang sudah berisi data**: memindahkan Tunjangan Jabatan & Tunjangan Makan/Transport dari kolom `employees` menjadi komponen gaji (`payslip_components` scope `employee`), lalu menghapus kolomnya. Idempoten; skema segar dari `01-schema.sql` sudah tidak memuat kolom itu, dan `04-demo-accounts.sql` yang dibangkitkan ulang sudah menyisipkan komponennya.
+   7. `supabase/07-push-subscriptions.sql` — tabel langganan Web Push per perangkat + RPC register/revoke. Opsional bila Web Push tidak dipakai.
+   8. `supabase/08-push-outbox.sql` — outbox notifikasi dan RPC klaim/selesai untuk Edge Function `send-push`.
+   9. `supabase/10-schedule-events.sql` — trigger perubahan jadwal + pengingat H-1 (opsional, bagian Web Push).
+   10. `supabase/11-push-hardening.sql` — saklar pengiriman, metrik HRD, dan pencatatan klik (opsional, bagian Web Push).
+   11. `supabase/12-payroll-payouts.sql` — tabel bukti transfer gaji bulanan + RLS + realtime. **Wajib untuk database yang sudah berjalan**; skema segar dari `01-schema.sql` sudah memuat tabel ini.
+   12. `supabase/13-payroll-payout-audit.sql` — kolom aktor tepercaya (`recorded_by_uid`) + tabel riwayat `payroll_payout_audit` + trigger insert/update/delete. **Wajib setelah 12** untuk database yang sudah berjalan; skema segar sudah memuatnya.
 3. Akun demo dibuat langsung di `auth.users` dengan `email_confirmed_at` terisi, jadi bisa langsung masuk tanpa verifikasi email.
 
-> **Status:** `.env` dan `r2-gateway/wrangler.toml` di folder ini sudah menunjuk proyek demo `wakrttffavjmdzbewhxg` (region `ap-northeast-1`) yang berkas 01→04 sudah dijalankan di dalamnya. Ulangi langkah di atas hanya bila Anda memakai proyek Supabase lain.
+> **Status:** `.env` dan `r2-gateway/wrangler.toml` di folder ini sudah menunjuk proyek demo `wakrttffavjmdzbewhxg` (region `ap-northeast-1`) yang berkas 01→04 sudah dijalankan di dalamnya. Fitur bukti transfer memerlukan `12-payroll-payouts.sql` dan `13-payroll-payout-audit.sql`; jalankan keduanya di SQL Editor sebelum memakai panel bukti transfer. Ulangi langkah di atas hanya bila Anda memakai proyek Supabase lain.
 
 Berkas `04-demo-accounts.sql` adalah **hasil generate**: sumber kebenarannya `src/demo/demoAccounts.ts`, dibangkitkan dengan `npm run demo:sql`. Jangan menyuntingnya manual.
 
@@ -141,8 +150,31 @@ npx supabase secrets set APP_ORIGIN="http://localhost:5173"
 
 3. Sesuaikan `r2-gateway/wrangler.toml` pada `[vars]` sebelum deploy: `SUPABASE_URL` (sama dengan `VITE_SUPABASE_URL`) dan `ALLOWED_ORIGINS` (tambahkan alamat deploy demo).
 4. Salin URL Worker hasil deploy ke `VITE_R2_GATEWAY_URL` di `.env`.
+5. Folder `payroll/` dipakai untuk screenshot bukti transfer gaji. Deploy ulang Worker setelah memperbarui `r2-gateway/src/index.ts` agar folder ini diizinkan; aksesnya dibatasi ke pemilik file dan HRD (supervisor tidak bisa membuka bukti gaji).
 
-### 6. Jalankan aplikasi
+### 6. Web Push (opsional — notifikasi jadwal)
+
+Fase 1 (langganan perangkat), Fase 2 (pengirim outbox), Fase 3 (trigger perubahan jadwal + pengingat H-1), dan Fase 4 (kill switch + metrik + klik) sudah tersedia. Panduan pilot dan rollback ada di [`docs/push-rollout.md`](docs/push-rollout.md).
+
+1. Jalankan `supabase/07-push-subscriptions.sql`, `supabase/08-push-outbox.sql`, `supabase/10-schedule-events.sql`, dan `supabase/11-push-hardening.sql`.
+2. Buat pasangan kunci: `npm run vapid:generate`.
+3. Simpan **public key** ke `VITE_VAPID_PUBLIC_KEY` di `.env` (dibaca saat build), lalu set Supabase secrets:
+
+   ```bash
+   npx supabase secrets set \
+     VAPID_PUBLIC_KEY="<public-key>" \
+     VAPID_PRIVATE_KEY="<private-key>" \
+     VAPID_SUBJECT="mailto:hrd@sinarbungamas.co.id" \
+     PUSH_CRON_SECRET="<random-panjang>"
+   ```
+
+4. Deploy fungsi: `npx supabase functions deploy send-push`.
+5. Aktifkan ekstensi `pg_cron` dan `pg_net`, buat vault secret `push_function_url` + `push_cron_secret`, lalu jalankan `supabase/09-push-cron.sql` **setelah** `10-schedule-events.sql` dan `11-push-hardening.sql` (cron mengirim outbox setiap menit dan mengisi pengingat H-1 pukul 19:00 WIB).
+6. Di iPhone/iPad, karyawan harus memasang aplikasi ke Home Screen agar Web Push berjalan.
+
+Verifikasi tanpa mengirim push sungguhan: `npm run push:check`.
+
+### 7. Jalankan aplikasi
 
 ```bash
 npm run dev
@@ -198,9 +230,11 @@ Hasil yang diharapkan: 26 / 27 / 25 hari kehadiran per karyawan (sesuai standar 
 | `npm run build` | Build produksi ke `dist/` |
 | `npm run preview` | Pratinjau hasil build |
 | `npm test` | Seluruh `*.test.ts` (logika HRIS, export, kompresi media, aturan Firestore lama) |
-| `npm run lint` | Typecheck aplikasi (`tsc --noEmit`; `r2-gateway/` dikecualikan karena punya tsconfig sendiri) |
+| `npm run lint` | Typecheck aplikasi (`tsc --noEmit`; `r2-gateway/` dan Edge Function/Deno dikecualikan karena punya runtime sendiri) |
 | `npm run demo:sql` | Bangkitkan ulang `supabase/04-demo-accounts.sql` dari `src/demo/demoAccounts.ts` |
-| `npm run demo:check` | Jalankan 01→04 di PostgreSQL bersih (PGlite) + cek jumlah akun, integritas atasan, kata sandi bcrypt, dan keamanan seed ulang |
+| `npm run demo:check` | Jalankan 01→08 + 10 + 11 di PostgreSQL bersih (PGlite), parse template cron 09, lalu cek jumlah akun, integritas atasan, kata sandi bcrypt, RPC push, trigger jadwal, pengingat H-1, kill switch, metrik, klik, dan keamanan seed ulang |
+| `npm run vapid:generate` | Buat pasangan kunci VAPID untuk Web Push |
+| `npm run push:check` | Typecheck + uji enkripsi/header Web Push tanpa mengirim ke FCM (butuh Deno via `npx`) |
 | `cd r2-gateway && npm install && npm run typecheck` | Typecheck Worker R2 (`@cloudflare/workers-types`) |
 
 ### Verifikasi sebelum push
@@ -212,7 +246,7 @@ npm test
 npm run build
 ```
 
-Empat perintah itu (typecheck, validasi SQL demo, uji unit, build produksi) adalah pemeriksaan standar sebelum perubahan di-commit. Mengubah daftar akun: sunting `src/demo/demoAccounts.ts`, jalankan `npm run demo:sql`, lalu jalankan ulang `supabase/04-demo-accounts.sql` di Supabase.
+Empat perintah itu (typecheck, validasi SQL demo, uji unit, build produksi) adalah pemeriksaan standar sebelum perubahan di-commit. Jika menyentuh Web Push/Edge Function, jalankan juga `npm run push:check`. Mengubah daftar akun: sunting `src/demo/demoAccounts.ts`, jalankan `npm run demo:sql`, lalu jalankan ulang `supabase/04-demo-accounts.sql` di Supabase.
 
 ## Deploy
 

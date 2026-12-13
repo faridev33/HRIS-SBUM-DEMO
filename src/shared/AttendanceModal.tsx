@@ -274,18 +274,28 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
       distanceMeters: coords.distanceMeters,
     };
 
-    const res = mode === 'in' ? await recordClockIn(payload) : await recordClockOut(payload);
-    setSubmitting(false);
-    if (!res.ok) {
-      setError(res.error);
-      return;
+    try {
+      const res = mode === 'in' ? await recordClockIn(payload) : await recordClockOut(payload);
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+      stopCamera();
+      onSuccess(
+        mode === 'in'
+          ? `Absen Masuk berhasil tersimpan di Firebase pada ${res.record.clockInTime} WIB.`
+          : `Absen Pulang berhasil tersimpan di Firebase pada ${res.record.clockOutTime} WIB.`
+      );
+    } catch (err) {
+      // Tanpa catch, tombol tetap "Menyimpan..." selamanya saat penulisan gagal.
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Absensi gagal disimpan. Periksa koneksi lalu coba lagi.'
+      );
+    } finally {
+      setSubmitting(false);
     }
-    stopCamera();
-    onSuccess(
-      mode === 'in'
-        ? `Absen Masuk berhasil tersimpan di Firebase pada ${res.record.clockInTime} WIB.`
-        : `Absen Pulang berhasil tersimpan di Firebase pada ${res.record.clockOutTime} WIB.`
-    );
   };
 
   return (
@@ -314,12 +324,13 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
           </div>
           <button
             type="button"
+            disabled={submitting}
             onClick={() => {
               stopCamera();
               onClose();
             }}
             aria-label="Tutup modal absensi"
-            className="w-10 h-10 rounded-xl bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer"
+            className="w-10 h-10 rounded-xl bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <X className="w-5 h-5" />
           </button>

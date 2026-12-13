@@ -245,8 +245,6 @@ export type HrdEditableEmployeeFields = EmployeePersonalData &
     | 'contractSigned'
     | 'contractSignedAt'
     | 'baseSalary'
-    | 'positionAllowance'
-    | 'mealTransportAllowance'
     | 'leaveQuota'
   >;
 
@@ -282,8 +280,13 @@ export interface Employee extends EmployeePersonalData {
   contractSigned: boolean;
   contractSignedAt: string;
   baseSalary: number;
-  positionAllowance: number;
-  mealTransportAllowance: number;
+  /**
+   * Kolom tunjangan lama (sebelum ada `payslip_components`). Masih dibaca sebagai
+   * tunjangan tetap sampai migrasi `06-migrate-allowances-to-components.sql`
+   * dijalankan — kalau tidak dibaca, tunjangan karyawan tidak pernah masuk slip.
+   */
+  positionAllowance?: number;
+  mealTransportAllowance?: number;
   leaveQuota: number;
   active: boolean;
   /**
@@ -518,20 +521,14 @@ export interface PayslipBreakdown {
   periodEndDate?: string;
   /** Target gaji pokok bulanan (untuk workDaysTarget hari kerja). */
   baseSalary: number;
-  positionAllowance: number;
-  mealTransportAllowance: number;
+  /** Total komponen tunjangan (earning) yang berlaku untuk karyawan ini bulan ini. */
+  allowanceTotal: number;
   /** Target hari kerja per bulan user ini (bawaan 26 hari). */
   workDaysTarget: number;
   /** Gaji pokok per 1x absen hadir (baseSalary / workDaysTarget). */
   dailyBaseRate: number;
-  /** Total gaji + tunjangan per 1x absen hadir. */
-  dailyTotalRate: number;
   /** Gaji pokok yang dibayarkan sesuai absen hadir di periode ini. */
   earnedBasePay: number;
-  /** Tunjangan jabatan proporsional kehadiran. */
-  earnedPositionAllowance: number;
-  /** Tunjangan makan & transport proporsional kehadiran. */
-  earnedMealAllowance: number;
   overtimeHours: number;
   overtimePay: number;
   grossPay: number;
@@ -544,6 +541,10 @@ export interface PayslipBreakdown {
   /** Premi BPJS porsi perusahaan (menambah penghasilan bruto pajak, bukan uang diterima karyawan). */
   employerBpjsKes?: number;
   employerBpjsTk?: number;
+  /** Premi JKK porsi pemberi kerja (bagian dari BPJS TK). */
+  employerBpjsJkk?: number;
+  /** Premi JKM porsi pemberi kerja (bagian dari BPJS TK). */
+  employerBpjsJkm?: number;
   /** Jumlah premi pemberi kerja yang dipakai sebagai dasar PPh 21 periode ini. */
   employerPremiums?: number;
   /** Total penghasilan periodik (THR/bonus/insentif) pada periode ini. */
@@ -558,6 +559,17 @@ export interface PayslipBreakdown {
   pph21Ter?: 'TER A' | 'TER B' | 'TER C';
   /** PTKP karyawan yang menjadi dasar kategori TER tersebut. */
   pph21Ptkp?: PtkpStatus;
+  /** Hari cuti/izin berbayar yang ikut dibayar pada periode ini (di luar hari presensi). */
+  paidLeaveDays?: number;
+  /**
+   * true = PPh 21 bulan ini dihitung sebagai masa pajak terakhir
+   * (`PPh setahun − yang sudah dipotong Jan–Nov`), bukan TER bulanan.
+   */
+  pph21DecemberReconciliation?: boolean;
+  /** PPh 21 terutang satu tahun (dasar rekonsiliasi Desember). */
+  pph21SetahunTerutang?: number;
+  /** PPh 21 yang sudah dipotong Jan–Nov pada tahun yang sama. */
+  pph21WithheldBefore?: number;
   lateMinutesTotal: number;
   lateDeduction: number;
   totalDeductions: number;
@@ -605,6 +617,52 @@ export interface EmployeePeriodIncome {
   createdBy?: string;
   createdAt?: string;
   updatedAt?: string;
+}
+
+/**
+ * Bukti transfer gaji bulanan. Satu baris = gaji periode tersebut sudah
+ * ditransfer; tidak ada baris = belum. Nominal, rekening, dan tanggal
+ * di-snapshot saat HRD menandai agar perubahan slip setelahnya tidak
+ * menghapus bukti.
+ */
+export interface PayrollPayout {
+  id: string;
+  /** uid karyawan penerima. */
+  uid: string;
+  /** Periode payroll YYYY-MM. */
+  periodKey: string;
+  /** Take Home Pay yang ditransfer saat baris dibuat. */
+  amount: number;
+  bankName: string;
+  bankAccountNumber: string;
+  bankAccountName: string;
+  /** Tanggal transfer YYYY-MM-DD (WIB). */
+  paidDate: string;
+  /** Nomor referensi / berita transfer dari bank. */
+  transferRef: string;
+  /** Object key R2 screenshot bukti transfer; '' bila tidak ada. */
+  proofUrl: string;
+  note: string;
+  /** Nama HRD yang mencatat transfer (diisi trigger database). */
+  recordedBy: string;
+  /** UID HRD yang mencatat transfer (diisi trigger database). */
+  recordedByUid?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/** Satu baris riwayat audit bukti transfer (insert/update/delete). */
+export interface PayrollPayoutAudit {
+  id: string;
+  payoutId: string;
+  uid: string;
+  periodKey: string;
+  action: 'INSERT' | 'UPDATE' | 'DELETE';
+  actorUid: string;
+  actorName: string;
+  oldRow: Record<string, unknown> | null;
+  newRow: Record<string, unknown> | null;
+  createdAt?: string;
 }
 
 export type PayslipComponentKind = 'earning' | 'deduction';
@@ -657,6 +715,27 @@ export interface SalaryAcuanTemplate {
   bpjsBpuAmount: number;
 }
 
+/** Baris nota tambahan non-payroll pada invoice klien (mis. peminjaman seragam perusahaan klien). */
+export interface InvoiceAdditionalCharge {
+  id: string;
+  /** Deskripsi baris nota, mis. "Peminjaman Seragam (Sewa)". */
+  description: string;
+  /** Kuantitas, mis. 12 (boleh pecahan, mis. 1,5 bulan). */
+  qty: number;
+  /** Satuan, mis. "pcs", "set", "orang", "bulan". */
+  unit: string;
+  /** Harga satuan dalam Rupiah. */
+  unitPrice: number;
+}
+
+/** Nota tambahan pada satu periode invoice (key periode = YYYY-MM). */
+export interface InvoicePeriodExtras {
+  /** Baris tagihan tambahan di luar biaya tenaga kerja & management fee. */
+  charges: InvoiceAdditionalCharge[];
+  /** Catatan bebas yang ikut dicetak di invoice periode ini. */
+  note: string;
+}
+
 /** Pengaturan tagihan invoice outsourcing ke klien (hanya untuk Admin). */
 export interface InvoiceSettings {
   vendorName: string;
@@ -692,6 +771,13 @@ export interface InvoiceSettings {
   employerBpjsTkRate: number;
   /** Apakah BPU (mis. 16.800/orang) digabung ke invoice utama atau dipisah ke rekap Saltab BPJS. */
   includeBpuInMainInvoice: boolean;
+  /**
+   * Nota tambahan per periode invoice (key = periode `YYYY-MM`), mis. biaya peminjaman
+   * seragam oleh perusahaan klien. Disimpan per periode agar tidak ikut tertagih bulan berikutnya.
+   * Baris nota tidak dikenakan Management Fee, tetapi ikut dalam Subtotal Tagihan, DPP/PPN,
+   * dan (bila Basis PPh 23 = Subtotal) PPh 23.
+   */
+  periodExtras?: Record<string, InvoicePeriodExtras>;
 }
 
 /** Pengaturan payroll global yang dapat diubah Admin HRD. */
@@ -847,6 +933,16 @@ export interface InvoiceSummary {
   totalBpuSeparate: number;
   totalBiayaTenagaKerja: number;
   managementFee: number;
+  /** Subtotal biaya tenaga kerja + management fee (tanpa nota tambahan). */
+  subtotalBiayaTenagaKerja: number;
+  /** Baris nota tambahan non-payroll periode ini (mis. peminjaman seragam), sudah tersaring & bernilai. */
+  additionalCharges: Array<InvoiceAdditionalCharge & { amount: number }>;
+  totalAdditionalCharges: number;
+  /** Porsi DPP Nilai Lain dari nota tambahan (untuk PPN). */
+  dppAdditionalCharges: number;
+  /** Catatan bebas nota tambahan periode ini ('' bila tidak diisi). */
+  additionalNote: string;
+  /** Subtotal biaya tenaga kerja + management fee + nota tambahan. */
   subtotalTagihan: number;
   dppNilaiLain: number;
   ppnAmount: number;

@@ -3,7 +3,13 @@ import { compressThumbnail } from './mediaCompression';
 
 const R2_GATEWAY_URL = (import.meta.env.VITE_R2_GATEWAY_URL ?? '').trim().replace(/\/+$/, '');
 
-export type R2Folder = 'profiles' | 'documents' | 'attendance' | 'todos' | 'leaves';
+export type R2Folder =
+  | 'profiles'
+  | 'documents'
+  | 'attendance'
+  | 'todos'
+  | 'leaves'
+  | 'payroll';
 
 /** Batas maksimal file permanen R2 (Foto Profil, Foto KTP, Foto KK): 2 MB. */
 export const R2_PERMANENT_MAX_BYTES = 2 * 1024 * 1024;
@@ -15,7 +21,7 @@ function isPermanentR2Key(objectKey: string): boolean {
 }
 
 const R2_OBJECT_KEY_REGEX =
-  /^(profiles|documents|attendance|todos|leaves)\/[a-zA-Z0-9_-]{1,128}\/[a-zA-Z0-9._-]{1,160}$/;
+  /^(profiles|documents|attendance|todos|leaves|payroll)\/[a-zA-Z0-9_-]{1,128}\/[a-zA-Z0-9._-]{1,160}$/;
 
 const blobUrlCache = new Map<string, string>();
 const inflightFetches = new Map<string, Promise<string>>();

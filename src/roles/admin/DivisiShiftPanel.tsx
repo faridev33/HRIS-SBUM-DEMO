@@ -290,7 +290,9 @@ export function DivisiShiftPanel({ onShowToast }: DivisiShiftPanelProps) {
           {confirmClearDivisions ? (
             <div className="flex flex-wrap items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 self-start">
               <span className="text-[11px] font-bold text-rose-800">
-                Hapus semua {divisions.length} divisi?
+                Hapus semua {divisions.length} divisi?{' '}
+                {employees.filter((emp) => emp.active).length} karyawan aktif masih memakai divisi
+                ini dan label divisinya tidak ikut diubah.
               </span>
               <button
                 type="button"
@@ -472,6 +474,11 @@ export function DivisiShiftPanel({ onShowToast }: DivisiShiftPanelProps) {
                       </button>
                       {confirmDeleteDivision === div ? (
                         <div className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1">
+                          <span className="text-[10px] font-bold text-rose-800">
+                            Hapus {div}?{' '}
+                            {employees.filter((emp) => emp.active && emp.division === div).length}{' '}
+                            karyawan aktif terdampak
+                          </span>
                           <button
                             type="button"
                             disabled={deletingDivBusy}

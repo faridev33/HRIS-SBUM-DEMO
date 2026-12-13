@@ -48,3 +48,8 @@ verify_jwt = false
 
 [functions.telemetry]
 verify_jwt = false
+
+# send-push dipanggil cron/server, bukan user. Autentikasi memakai header
+# x-push-secret yang dicocokkan dengan secret PUSH_CRON_SECRET di dalam fungsi.
+[functions.send-push]
+verify_jwt = false

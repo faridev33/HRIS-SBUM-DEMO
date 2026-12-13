@@ -6,11 +6,13 @@ import type {
   ExitClearanceRequest,
   LeaveRequest,
   OvertimeRequest,
+  PayrollPayout,
   ScheduleEntry,
   ShiftSwapRequest,
 } from '../types/hris';
 import {
   buildAttendanceExcel,
+  buildEmployeesCsv,
   buildEmployeesExcel,
   buildExcelWorkbookXml,
   buildExitClearancesExcel,
@@ -23,7 +25,12 @@ import {
   buildShiftSwapsExcel,
   type FullExportDataset,
 } from './exportUtils';
-import { calculateClientInvoice } from './hrisLogic';
+import {
+  DEFAULT_INVOICE_SETTINGS,
+  DEFAULT_PAYROLL_SETTINGS,
+  calculateClientInvoice,
+  mergePayrollSettings,
+} from './hrisLogic';
 
 const sampleEmployees: Employee[] = [
   {
@@ -43,8 +50,6 @@ const sampleEmployees: Employee[] = [
     contractSigned: true,
     contractSignedAt: '2026-01-10 08:00 WIB',
     baseSalary: 8500000,
-    positionAllowance: 1500000,
-    mealTransportAllowance: 1000000,
     leaveQuota: 12,
     active: true,
   },
@@ -65,8 +70,6 @@ const sampleEmployees: Employee[] = [
     contractSigned: false,
     contractSignedAt: '',
     baseSalary: 5400000,
-    positionAllowance: 600000,
-    mealTransportAllowance: 750000,
     leaveQuota: 12,
     ptkpStatus: 'K/1',
     npwpNumber: '1234567890123456',
@@ -201,6 +204,22 @@ const sampleDataset: FullExportDataset = {
   shiftSwaps: sampleShiftSwaps,
   exitClearances: sampleExits,
   schedules: sampleSchedules,
+  payrollPayouts: [
+    {
+      id: 'pp_full_1',
+      uid: 'uid_sec_01',
+      periodKey: '2026-11',
+      amount: 5_400_000,
+      bankName: 'BCA',
+      bankAccountNumber: '1234567890',
+      bankAccountName: 'Budi Santoso',
+      paidDate: '2026-11-25',
+      transferRef: 'FULL-1',
+      proofUrl: '',
+      note: '',
+      recordedBy: 'HRD Administrator',
+    },
+  ],
 };
 
 test('per-table Excel builders emit single-sheet SpreadsheetML without QR/PIN fields', () => {
@@ -243,16 +262,89 @@ test('per-table Excel builders emit single-sheet SpreadsheetML without QR/PIN fi
   assert.ok(schXls.includes('<Worksheet ss:Name="Jadwal">'));
   assert.ok(schXls.includes('Jaga lobby depan'));
 
+  const samplePayout: PayrollPayout = {
+    id: 'pp_test_1',
+    uid: sampleEmployees[0].uid,
+    periodKey: '2026-11',
+    amount: 5_000_000,
+    bankName: 'BCA',
+    bankAccountNumber: '1234567890',
+    bankAccountName: sampleEmployees[0].name,
+    paidDate: '2026-11-25',
+    transferRef: 'TRX-TEST-1',
+    proofUrl: '',
+    note: '',
+    recordedBy: 'HRD Administrator',
+  };
+  const wrongPeriodPayout: PayrollPayout = {
+    ...samplePayout,
+    id: 'pp_test_wrong_period',
+    uid: sampleEmployees[1].uid,
+    periodKey: '2026-12',
+    amount: 7_770_000,
+    transferRef: 'TRX-WRONG-PERIOD',
+  };
   const payrollXls = buildPayrollRecapExcel(
     sampleEmployees,
     '2026-11',
     'November 2026',
     sampleAttendance,
-    sampleOvertimes
+    sampleOvertimes,
+    [],
+    DEFAULT_PAYROLL_SETTINGS,
+    {},
+    [],
+    [samplePayout, wrongPeriodPayout]
   );
   assert.ok(payrollXls.includes('<Worksheet ss:Name="Rekap Gaji">'));
   assert.ok(payrollXls.includes('Take Home Pay'));
   assert.ok(payrollXls.includes('HRD Administrator'));
+  assert.ok(payrollXls.includes('Tunjangan (Komponen)'));
+  assert.equal(payrollXls.includes('Tunjangan Jabatan'), false);
+  assert.ok(payrollXls.includes('Status Transfer'));
+  assert.ok(payrollXls.includes('Nominal Ditransfer'));
+  assert.ok(payrollXls.includes('Dicatat Oleh'));
+  assert.ok(payrollXls.includes('Sudah Ditransfer'));
+  assert.ok(payrollXls.includes('<Data ss:Type="Number">5000000</Data>'));
+  assert.ok(payrollXls.includes('TRX-TEST-1'));
+  assert.ok(payrollXls.includes('HRD Administrator'));
+  assert.equal(payrollXls.includes('TRX-WRONG-PERIOD'), false);
+  assert.equal(payrollXls.includes('7770000'), false);
+});
+
+test('ekspor Data Karyawan: kolom pilihan dipakai Excel & CSV, nama atasan dari daftar penuh', () => {
+  const csv = buildEmployeesCsv(sampleEmployees, ['nama', 'gajiPokok', 'statusAktif']);
+  assert.ok(csv.startsWith('\ufeff'), 'CSV harus memakai BOM UTF-8');
+  assert.ok(csv.includes('Nama Lengkap;Gaji Pokok;Status Aktif'));
+  assert.ok(csv.includes('Budi Santoso;5400000;Aktif'));
+  assert.equal(csv.includes('SEC-0001'), false, 'kolom yang tidak dipilih tidak boleh ikut');
+
+  const supervisor: Employee = {
+    ...sampleEmployees[1],
+    uid: 'uid_spv_01',
+    nik: 'SPV-0001',
+    name: 'Bambang Sutrisno',
+    role: 'supervisor',
+  };
+  const subordinate: Employee = {
+    ...sampleEmployees[1],
+    uid: 'uid_sub_01',
+    nik: 'SUB-0001',
+    name: 'Ani; "Pagar"',
+    supervisorUid: supervisor.uid,
+  };
+  const subsetCsv = buildEmployeesCsv([subordinate], ['nik', 'nama', 'atasan'], [
+    supervisor,
+    subordinate,
+  ]);
+  assert.ok(
+    subsetCsv.includes('SUB-0001;"Ani; ""Pagar""";Bambang Sutrisno'),
+    'nama atasan langsung tetap terisi walau hanya sebagian karyawan yang diekspor'
+  );
+
+  const xls = buildEmployeesExcel(sampleEmployees, ['nama', 'gajiPokok']);
+  assert.ok(xls.includes('<Data ss:Type="Number">5400000</Data>'), 'gaji pokok tetap numerik');
+  assert.equal(xls.includes('>NPWP</Data>'), false, 'kolom tak dipilih tidak ikut di Excel');
 });
 
 test('every Excel export escapes XML control characters in free text', () => {
@@ -280,6 +372,11 @@ test('buildExcelWorkbookXml generates valid 7-sheet SpreadsheetML workbook witho
     assert.ok(xml.includes(`<Worksheet ss:Name="${sheetName}">`), `Missing sheet ${sheetName}`);
   }
   assert.equal(xml.includes('QR Pos Area'), false, 'Excel export must not contain QR sheet');
+  assert.ok(xml.includes('Tunjangan (Komponen)'));
+  assert.equal(xml.includes('Tunj. Makan/Transp'), false);
+  assert.ok(xml.includes('Status Transfer'));
+  assert.ok(xml.includes('Nominal Ditransfer'));
+  assert.ok(xml.includes('FULL-1'));
 });
 
 test('buildFullJsonExport includes all totals and payroll summary without QR or PIN', () => {
@@ -290,6 +387,8 @@ test('buildFullJsonExport includes all totals and payroll summary without QR or 
   assert.equal('qrCheckpoints' in parsed.totals, false);
   assert.equal(parsed.data.payrollSummary.length, sampleEmployees.length);
   assert.equal('pin' in parsed.data.employees[0], false);
+  assert.equal(parsed.data.payrollPayouts.length, 1);
+  assert.equal(parsed.data.payrollPayouts[0].transferRef, 'FULL-1');
 });
 
 test('buildInvoiceExcel emits INV IMUN, INV PAYROLL, and Saltab BPJS worksheets', () => {
@@ -305,4 +404,42 @@ test('buildInvoiceExcel emits INV IMUN, INV PAYROLL, and Saltab BPJS worksheets'
   assert.ok(xml.includes('<Worksheet ss:Name="INV PAYROLL">'));
   assert.ok(xml.includes('<Worksheet ss:Name="Saltab BPJS">'));
   assert.ok(xml.includes('GRAND TOTAL TAGIHAN'));
+
+  // Nota tambahan (mis. peminjaman seragam) tampil sebagai baris INV IMUN + catatan invoice
+  const summaryWithExtras = calculateClientInvoice({
+    employees: sampleEmployees,
+    periodKey: '2026-11',
+    periodLabel: 'November 2026',
+    attendance: sampleAttendance,
+    overtimes: sampleOvertimes,
+    payrollSettings: mergePayrollSettings({
+      invoiceSettings: {
+        ...DEFAULT_INVOICE_SETTINGS,
+        periodExtras: {
+          '2026-11': {
+            charges: [
+              {
+                id: 'chg_seragam',
+                description: 'Peminjaman Seragam (Sewa)',
+                qty: 4,
+                unit: 'pcs',
+                unitPrice: 125_000,
+              },
+            ],
+            note: 'Seragam dikembalikan 30 November 2026.',
+          },
+        },
+      },
+    }),
+  });
+  const xmlWithExtras = buildInvoiceExcel(summaryWithExtras);
+  assert.ok(xmlWithExtras.includes('Peminjaman Seragam (Sewa)'));
+  assert.ok(xmlWithExtras.includes('4 pcs x'));
+  assert.ok(xmlWithExtras.includes(String(summaryWithExtras.totalAdditionalCharges)));
+  assert.ok(xmlWithExtras.includes('Catatan Nota Tambahan'));
+  assert.equal(summaryWithExtras.totalAdditionalCharges, 500_000);
+  assert.equal(
+    summaryWithExtras.subtotalTagihan,
+    summaryWithExtras.subtotalBiayaTenagaKerja + 500_000
+  );
 });

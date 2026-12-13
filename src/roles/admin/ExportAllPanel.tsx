@@ -160,7 +160,8 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
           payslipComponents,
           payrollSettings,
           userPayrollConfigs[emp.uid],
-          periodIncomes
+          periodIncomes,
+          dataset.leaves
         ),
       })),
     [dataset, payslipComponents, payrollSettings, userPayrollConfigs, periodIncomes]

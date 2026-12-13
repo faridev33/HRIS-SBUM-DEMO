@@ -1,5 +1,6 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase } from '../supabase';
+import type { InvoiceSettings } from '../types/hris';
 import { SHIFT_TEMPLATES } from './hrisLogic';
 import {
   MEDIA_MAX_BYTES,
@@ -7,6 +8,7 @@ import {
   MEDIA_MAX_LABEL,
   estimateDataUrlBytes,
 } from './mediaCompression';
+import { dbErrorMessage, describeDbFailure } from './dbErrors';
 
 function assertPermanentMediaWithinLimit(value: unknown, label: string): string {
   if (typeof value !== 'string') return '';
@@ -71,24 +73,11 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
-  // Error dari supabase-js bisa berupa objek PostgrestError (bukan instanceof Error),
-  // jadi `message` harus diambil secara eksplisit — kalau tidak, pesan aslinya hilang
-  // dan pengguna hanya melihat "Operasi database gagal".
-  const msg =
-    error instanceof Error
-      ? error.message
-      : typeof error === 'object' && error !== null && 'message' in error
-        ? String((error as { message: unknown }).message)
-        : String(error);
-  console.error('Supabase DB Error:', operationType, path, msg);
-  // Kolom belum ada di database (PostgREST PGRST204 / PostgreSQL 42703): teruskan
-  // penyebabnya supaya bisa ditindaklanjuti dengan menjalankan migrasi SQL.
-  if (/PGRST204|42703|schema cache|does not exist/i.test(msg)) {
-    throw new Error(
-      `Kolom database belum tersedia — ${msg}. Jalankan migrasi SQL terkait di Supabase SQL Editor, lalu muat ulang skema (NOTIFY pgrst, 'reload schema';).`
-    );
-  }
-  throw new Error('Operasi database gagal. Periksa izin akun dan koneksi Anda.');
+  // Pesan asli diteruskan lewat describeDbFailure (tabel/kolom yang belum ada
+  // mengarahkan pengguna ke migrasi SQL) supaya tidak berhenti di "Operasi
+  // database gagal" tanpa sebab.
+  console.error('Supabase DB Error:', operationType, path, dbErrorMessage(error));
+  throw new Error(describeDbFailure(error));
 }
 
 export const db = { __supabase: true } as const;
@@ -297,6 +286,8 @@ function mapEmployeeFromDb(r: Record<string, unknown>): Record<string, unknown> 
     contractSigned: Boolean(r.contract_signed),
     contractSignedAt: isoToWibStamp(r.contract_signed_at),
     baseSalary: num(r.base_salary),
+    // Kolom tunjangan lama (pra-komponen). Tetap dibaca supaya tunjangan tidak hilang
+    // dari slip pada database yang belum menjalankan migrasi 06.
     positionAllowance: num(r.position_allowance),
     mealTransportAllowance: num(r.meal_transport_allowance),
     leaveQuota: num(r.leave_quota, 12),
@@ -327,8 +318,6 @@ async function mapEmployeeToDb(d: Record<string, unknown>): Promise<Record<strin
   if ('contractSigned' in d) out.contract_signed = Boolean(d.contractSigned);
   if ('contractSignedAt' in d) out.contract_signed_at = wibStampToIso(d.contractSignedAt);
   if ('baseSalary' in d) out.base_salary = num(d.baseSalary);
-  if ('positionAllowance' in d) out.position_allowance = num(d.positionAllowance);
-  if ('mealTransportAllowance' in d) out.meal_transport_allowance = num(d.mealTransportAllowance);
   if ('leaveQuota' in d) out.leave_quota = num(d.leaveQuota, 12);
   if ('photoUrl' in d) out.photo_url = assertPermanentMediaWithinLimit(d.photoUrl, 'Foto profil');
   if ('active' in d) out.is_active = Boolean(d.active);
@@ -894,6 +883,10 @@ export async function getDoc(ref: DocRef): Promise<DocSnapshot> {
         employerBpjsKesRate: num(inv.employer_bpjs_kes_rate, 0.04),
         employerBpjsTkRate: num(inv.employer_bpjs_tk_rate, 0.0624),
         includeBpuInMainInvoice: inv.include_bpu_in_main_invoice !== false,
+        periodExtras:
+          inv.period_extras && typeof inv.period_extras === 'object'
+            ? (inv.period_extras as InvoiceSettings['periodExtras'])
+            : {},
       };
     }
     const payslipComponents = (comps ?? []).map((c) => ({
@@ -1352,6 +1345,55 @@ async function readDocs(target: ColRef | QueryRef): Promise<QuerySnapshot> {
       }))
     );
   }
+  if (col === 'payrollPayouts') {
+    // Helper paginasi mengembalikan `unknown[]`; baris DB sudah pasti objek kolom.
+    const data = (await fetchAllPages('id', () =>
+      applyFilters(client.from('payroll_payouts').select('*'))
+    )) as Record<string, unknown>[];
+    return makeQuerySnap(
+      (data ?? []).map((r: Record<string, unknown>) => ({
+        id: String(r.id),
+        data: {
+          uid: r.employee_uid,
+          periodKey: r.period_key,
+          amount: num(r.amount),
+          bankName: emptyIfNull(r.bank_name),
+          bankAccountNumber: emptyIfNull(r.bank_account_number),
+          bankAccountName: emptyIfNull(r.bank_account_name),
+          paidDate: emptyIfNull(r.paid_date),
+          transferRef: emptyIfNull(r.transfer_ref),
+          proofUrl: emptyIfNull(r.proof_url),
+          note: emptyIfNull(r.note),
+          recordedBy: emptyIfNull(r.recorded_by),
+          recordedByUid: emptyIfNull(r.recorded_by_uid),
+          createdAt: isoToWibStamp(r.created_at),
+          updatedAt: isoToWibStamp(r.updated_at),
+        },
+      }))
+    );
+  }
+  if (col === 'payrollPayoutAudit') {
+    // Riwayat hanya dibaca; trigger database yang menulis.
+    const data = (await fetchAllPages('id', () =>
+      applyFilters(client.from('payroll_payout_audit').select('*'))
+    )) as Record<string, unknown>[];
+    return makeQuerySnap(
+      (data ?? []).map((r: Record<string, unknown>) => ({
+        id: String(r.id),
+        data: {
+          payoutId: String(r.payout_id ?? ''),
+          uid: String(r.employee_uid ?? ''),
+          periodKey: String(r.period_key ?? ''),
+          action: String(r.action ?? 'INSERT'),
+          actorUid: emptyIfNull(r.actor_uid),
+          actorName: emptyIfNull(r.actor_name),
+          oldRow: (r.old_row as Record<string, unknown> | null) ?? null,
+          newRow: (r.new_row as Record<string, unknown> | null) ?? null,
+          createdAt: isoToWibStamp(r.created_at),
+        },
+      }))
+    );
+  }
   if (col === 'admins') {
     // Helper paginasi mengembalikan `unknown[]`; baris DB sudah pasti objek kolom.
     const data = (await fetchAllPages('uid', () =>
@@ -1415,6 +1457,27 @@ export async function setDoc(
         validation_notes: data.validationNotes ?? '',
         validated_by: emptyIfNull(data.validatedBy),
         validated_at: wibStampToIso(data.validatedAt),
+      },
+      { onConflict: 'id' }
+    );
+    if (error) throw error;
+    return;
+  }
+  if (ref.col === 'payrollPayouts') {
+    const { error } = await client.from('payroll_payouts').upsert(
+      {
+        id: ref.id,
+        employee_uid: String(data.uid ?? ''),
+        period_key: String(data.periodKey ?? ''),
+        amount: num(data.amount),
+        bank_name: String(data.bankName ?? ''),
+        bank_account_number: String(data.bankAccountNumber ?? '').replace(/[^0-9]/g, ''),
+        bank_account_name: String(data.bankAccountName ?? ''),
+        paid_date: String(data.paidDate ?? ''),
+        transfer_ref: String(data.transferRef ?? ''),
+        proof_url: String(data.proofUrl ?? ''),
+        note: String(data.note ?? ''),
+        recorded_by: String(data.recordedBy ?? ''),
       },
       { onConflict: 'id' }
     );
@@ -1766,9 +1829,13 @@ export async function setDoc(
     }
     return;
   }
+  if (ref.col === 'payrollPublicConfig') {
+    // Di Supabase, konfigurasi publik dibaca langsung dari `payroll_settings` + `payslip_components` (dibatasi RLS).
+    return;
+  }
   if (ref.col === 'payrollSettings' && ref.id === 'global') {
     const ps = (data.payrollSettings ?? {}) as Record<string, unknown>;
-    await client.from('payroll_settings').upsert(
+    const { error: psErr } = await client.from('payroll_settings').upsert(
       {
         id: 1,
         bpjs_kesehatan_rate: num(ps.bpjsKesehatanRate, 0.01),
@@ -1799,18 +1866,26 @@ export async function setDoc(
       },
       { onConflict: 'id' }
     );
+    if (psErr) throw psErr;
 
     if (Array.isArray(ps.salaryTemplates)) {
       const tpls = ps.salaryTemplates as Array<Record<string, unknown>>;
       const tplIds = new Set(tpls.map((t) => String(t.id)));
-      const { data: existingTpls } = await client.from('salary_acuan_templates').select('id');
+      const { data: existingTpls, error: tplFetchErr } = await client
+        .from('salary_acuan_templates')
+        .select('id');
+      if (tplFetchErr) throw tplFetchErr;
       for (const old of existingTpls ?? []) {
         if (!tplIds.has(old.id)) {
-          await client.from('salary_acuan_templates').delete().eq('id', old.id);
+          const { error: tplDelErr } = await client
+            .from('salary_acuan_templates')
+            .delete()
+            .eq('id', old.id);
+          if (tplDelErr) throw tplDelErr;
         }
       }
       if (tpls.length > 0) {
-        await client.from('salary_acuan_templates').upsert(
+        const { error: tplUpsertErr } = await client.from('salary_acuan_templates').upsert(
           tpls.map((t) => ({
             id: String(t.id),
             name: String(t.name ?? ''),
@@ -1826,12 +1901,13 @@ export async function setDoc(
           })),
           { onConflict: 'id' }
         );
+        if (tplUpsertErr) throw tplUpsertErr;
       }
     }
 
     if (ps.invoiceSettings && typeof ps.invoiceSettings === 'object') {
       const inv = ps.invoiceSettings as Record<string, unknown>;
-      await client.from('invoice_settings').upsert(
+      const { error: invErr } = await client.from('invoice_settings').upsert(
         {
           id: 1,
           vendor_name: inv.vendorName ?? 'PT Sinar Bunga Emas',
@@ -1859,19 +1935,28 @@ export async function setDoc(
           employer_bpjs_kes_rate: num(inv.employerBpjsKesRate, 0.04),
           employer_bpjs_tk_rate: num(inv.employerBpjsTkRate, 0.0624),
           include_bpu_in_main_invoice: inv.includeBpuInMainInvoice !== false,
+          period_extras: inv.periodExtras ?? {},
         },
         { onConflict: 'id' }
       );
+      if (invErr) throw invErr;
     }
 
     if (Array.isArray(data.payslipComponents)) {
       await refreshDivisionCache();
       const comps = data.payslipComponents as Array<Record<string, unknown>>;
       const compIds = new Set(comps.map((c) => String(c.id)));
-      const { data: existingComps } = await client.from('payslip_components').select('id');
+      const { data: existingComps, error: compFetchErr } = await client
+        .from('payslip_components')
+        .select('id');
+      if (compFetchErr) throw compFetchErr;
       for (const old of existingComps ?? []) {
         if (!compIds.has(old.id)) {
-          await client.from('payslip_components').delete().eq('id', old.id);
+          const { error: compDelErr } = await client
+            .from('payslip_components')
+            .delete()
+            .eq('id', old.id);
+          if (compDelErr) throw compDelErr;
         }
       }
       if (comps.length > 0) {
@@ -1898,7 +1983,10 @@ export async function setDoc(
             is_active: c.active !== false,
           });
         }
-        await client.from('payslip_components').upsert(rows, { onConflict: 'id' });
+        const { error: compUpsertErr } = await client
+          .from('payslip_components')
+          .upsert(rows, { onConflict: 'id' });
+        if (compUpsertErr) throw compUpsertErr;
       }
     }
     return;
@@ -2072,6 +2160,7 @@ export async function deleteDoc(ref: DocRef): Promise<void> {
     todos: { table: 'todo_tasks', pk: 'id' },
     userPayrollConfigs: { table: 'user_payroll_configs', pk: 'employee_uid' },
     periodIncomes: { table: 'employee_period_incomes', pk: 'id' },
+    payrollPayouts: { table: 'payroll_payouts', pk: 'id' },
     admins: { table: 'admin_grants', pk: 'uid' },
   };
   const target = tableMap[ref.col];
@@ -2093,6 +2182,9 @@ function getRealtimeTables(target: DocRef | ColRef | QueryRef): string[] {
   if (target.col === 'payrollSettings' || target.col === 'payrollPublicConfig') {
     return ['payroll_settings', 'payslip_components', 'salary_acuan_templates', 'invoice_settings'];
   }
+  if (target.col === 'userPayrollConfigs') {
+    return ['user_payroll_configs', 'payslip_components'];
+  }
   if (target.col === 'exitClearances') {
     return ['exit_clearance_requests', 'exit_clearance_items'];
   }
@@ -2107,8 +2199,8 @@ function getRealtimeTables(target: DocRef | ColRef | QueryRef): string[] {
     overtimes: 'overtime_requests',
     shiftSwaps: 'shift_swap_requests',
     todos: 'todo_tasks',
-    userPayrollConfigs: 'user_payroll_configs',
     periodIncomes: 'employee_period_incomes',
+    payrollPayouts: 'payroll_payouts',
   };
   const pgTable = singleMap[target.col];
   return pgTable ? [pgTable] : [];

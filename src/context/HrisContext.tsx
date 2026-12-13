@@ -476,13 +476,13 @@ interface HrisContextValue {
     id: string,
     status: ApprovalStatus,
     backupOverride?: { uid?: string; name?: string }
-  ) => Promise<void>;
+  ) => Promise<{ ok: boolean; error?: string }>;
   reviewOvertime: (
     id: string,
     status: ApprovalStatus
   ) => Promise<{ ok: boolean; error?: string }>;
   reviewShiftSwap: (id: string, status: ApprovalStatus) => Promise<{ ok: boolean; error?: string }>;
-  reviewExitClearance: (id: string, status: ApprovalStatus) => Promise<void>;
+  reviewExitClearance: (id: string, status: ApprovalStatus) => Promise<{ ok: boolean; error?: string }>;
   // Todo List management
   todos: TodoTask[];
   addTodoTask: (task: Omit<TodoTask, 'id' | 'createdAt' | 'status'>) => Promise<void>;
@@ -2648,16 +2648,23 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
 
   const updateEmployeeProfile: HrisContextValue['updateEmployeeProfile'] = async (uid, updates) => {
     // PII ditulis ke /employeeProfiles/{uid}; kolom kepegawaian tetap di /employees/{uid}.
+    // Kolom yang menentukan gaji/pajak (PTKP, status pegawai, rekening, peran, divisi)
+    // hanya boleh ditulis Admin HRD — UI sudah read-only, ini lapisan keduanya.
+    const isHrdActor = currentUser?.role === 'hrd';
     const cleanUpdates: Partial<Employee> = {};
     const cleanPersonal: EmployeePersonalData = {};
     if (updates.phone !== undefined) cleanUpdates.phone = sanitizeString(updates.phone, 30);
     if (updates.address !== undefined) cleanUpdates.address = sanitizeString(updates.address, 240);
-    if (updates.shiftCode !== undefined) cleanUpdates.shiftCode = updates.shiftCode;
-    if (updates.division !== undefined) cleanUpdates.division = updates.division;
-    if (updates.position !== undefined) cleanUpdates.position = sanitizeString(updates.position, 80);
-    if (updates.role !== undefined) cleanUpdates.role = updates.role;
-    if (updates.supervisorUid !== undefined) cleanUpdates.supervisorUid = updates.supervisorUid;
-    if (updates.active !== undefined) cleanUpdates.active = updates.active;
+    if (isHrdActor) {
+      if (updates.shiftCode !== undefined) cleanUpdates.shiftCode = updates.shiftCode;
+      if (updates.division !== undefined) cleanUpdates.division = updates.division;
+      if (updates.position !== undefined) {
+        cleanUpdates.position = sanitizeString(updates.position, 80);
+      }
+      if (updates.role !== undefined) cleanUpdates.role = updates.role;
+      if (updates.supervisorUid !== undefined) cleanUpdates.supervisorUid = updates.supervisorUid;
+      if (updates.active !== undefined) cleanUpdates.active = updates.active;
+    }
     if (currentUser?.role === 'hrd') {
       if (updates.attendanceExempt !== undefined) {
         cleanUpdates.attendanceExempt = Boolean(updates.attendanceExempt);
@@ -2760,39 +2767,41 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     if (updates.projectName !== undefined) {
       cleanPersonal.projectName = sanitizeString(updates.projectName, 100);
     }
-    if (updates.maritalStatus !== undefined) {
+    if (isHrdActor && updates.maritalStatus !== undefined) {
       cleanPersonal.maritalStatus = sanitizeEnum(updates.maritalStatus, MARITAL_STATUSES);
     }
-    if (updates.childrenCount !== undefined) {
+    if (isHrdActor && updates.childrenCount !== undefined) {
       // null/NaN = jumlah anak belum diisi HRD (berbeda dari 0 anak).
       const value = updates.childrenCount === null ? NaN : Math.trunc(Number(updates.childrenCount));
       cleanPersonal.childrenCount = Number.isFinite(value) ? Math.min(20, Math.max(0, value)) : null;
     }
-    if (updates.dependentsOthers !== undefined) {
+    if (isHrdActor && updates.dependentsOthers !== undefined) {
       const value = Math.trunc(Number(updates.dependentsOthers));
       cleanPersonal.dependentsOthers = Number.isFinite(value) ? Math.min(20, Math.max(0, value)) : 0;
     }
-    if (updates.ptkpScheme !== undefined) {
+    if (isHrdActor && updates.ptkpScheme !== undefined) {
       cleanPersonal.ptkpScheme =
         updates.ptkpScheme === 'K' || updates.ptkpScheme === 'TK' || updates.ptkpScheme === 'MT'
           ? updates.ptkpScheme
           : 'otomatis';
     }
-    if (updates.taxEmploymentStatus !== undefined) {
+    if (isHrdActor && updates.taxEmploymentStatus !== undefined) {
       cleanPersonal.taxEmploymentStatus =
         updates.taxEmploymentStatus === 'tidak_tetap' ||
         updates.taxEmploymentStatus === 'bukan_pegawai'
           ? updates.taxEmploymentStatus
           : 'tetap';
     }
-    if (updates.familyVerifiedAt !== undefined) {
+    if (isHrdActor && updates.familyVerifiedAt !== undefined) {
       cleanPersonal.familyVerifiedAt = sanitizeString(updates.familyVerifiedAt, 40);
     }
-    if (updates.bankName !== undefined) cleanPersonal.bankName = sanitizeString(updates.bankName, 60);
-    if (updates.bankAccountNumber !== undefined) {
+    if (isHrdActor && updates.bankName !== undefined) {
+      cleanPersonal.bankName = sanitizeString(updates.bankName, 60);
+    }
+    if (isHrdActor && updates.bankAccountNumber !== undefined) {
       cleanPersonal.bankAccountNumber = updates.bankAccountNumber.replace(/[^0-9]/g, '').slice(0, 30);
     }
-    if (updates.bankAccountName !== undefined) {
+    if (isHrdActor && updates.bankAccountName !== undefined) {
       cleanPersonal.bankAccountName = sanitizeString(updates.bankAccountName, 100);
     }
     if (updates.emergencyContactName !== undefined) {
@@ -2807,10 +2816,10 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     if (updates.lastEducation !== undefined) {
       cleanPersonal.lastEducation = sanitizeEnum(updates.lastEducation, EDUCATION_LEVELS);
     }
-    if (updates.ptkpStatus !== undefined) {
+    if (isHrdActor && updates.ptkpStatus !== undefined) {
       cleanPersonal.ptkpStatus = sanitizeEnum(updates.ptkpStatus, PTKP_STATUSES);
     }
-    if (updates.npwpNumber !== undefined) {
+    if (isHrdActor && updates.npwpNumber !== undefined) {
       cleanPersonal.npwpNumber = sanitizeNpwpDigits(updates.npwpNumber);
     }
 
@@ -3874,6 +3883,27 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       canWriteBackupScheduleNow &&
       Boolean(resolvedBackupUid || resolvedBackupName);
 
+    if (days > 60) {
+      return {
+        ok: false,
+        error: 'Rentang pengajuan maksimal 60 hari. Pecah pengajuan atau periksa kembali tanggalnya.',
+      };
+    }
+    // Tolak pengajuan yang tanggalnya beririsan dengan pengajuan lain yang belum ditolak.
+    const overlap = leaves.some(
+      (leave) =>
+        leave.uid === currentUser.uid &&
+        leave.status !== 'Ditolak' &&
+        input.startDate <= leave.endDate &&
+        input.endDate >= leave.startDate
+    );
+    if (overlap) {
+      return {
+        ok: false,
+        error: 'Tanggal pengajuan beririsan dengan izin/cuti lain yang masih berjalan.',
+      };
+    }
+
     const item: LeaveRequest = {
       id,
       uid: currentUser.uid,
@@ -3884,7 +3914,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       type: input.type,
       startDate: input.startDate,
       endDate: input.endDate,
-      days: Math.min(60, days),
+      days,
       reason,
       status: 'Menunggu',
       createdLabel: `${nowWib.isoDate} ${nowWib.timeShort} WIB`,
@@ -4086,6 +4116,16 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return {
         ok: false,
         error: 'Durasi lembur minimal 0,5 jam (30 menit) dan maksimal 12 jam per pengajuan.',
+      };
+    }
+    // Lembur yang dipecah menjadi beberapa pengajuan tetap harus <= 12 jam per tanggal.
+    const sameDayHours = overtimes
+      .filter((o) => o.uid === currentUser.uid && o.date === input.date && o.status !== 'Ditolak')
+      .reduce((sum, o) => sum + (Number(o.hours) || 0), 0);
+    if (sameDayHours + hours > 12) {
+      return {
+        ok: false,
+        error: `Total lembur tanggal ${input.date} tidak boleh melebihi 12 jam (sudah diajukan ${sameDayHours} jam).`,
       };
     }
     const nowWib = getWibComponents(new Date());
@@ -4374,9 +4414,16 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const reviewLeave: HrisContextValue['reviewLeave'] = async (id, status, backupOverride) => {
+  const reviewLeaveInternal = async (
+    id: string,
+    status: ApprovalStatus,
+    backupOverride?: { uid?: string; name?: string }
+  ): Promise<void> => {
     const target = leaves.find((l) => l.id === id);
-    if (!target || !canReview(target.uid, target.supervisorUid)) return;
+    if (!target) throw new Error('Pengajuan izin/cuti tidak ditemukan.');
+    if (!canReview(target.uid, target.supervisorUid)) {
+      throw new Error('Anda tidak berhak memutuskan pengajuan izin/cuti ini.');
+    }
     const nowWib = getWibComponents(new Date());
     const nowStamp = `${nowWib.isoDate} ${nowWib.timeShort} WIB`;
     const isSup = currentUser?.role === 'supervisor';
@@ -4624,6 +4671,18 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const reviewLeave: HrisContextValue['reviewLeave'] = async (id, status, backupOverride) => {
+    try {
+      await reviewLeaveInternal(id, status, backupOverride);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Gagal menyimpan keputusan izin/cuti.',
+      };
+    }
+  };
+
   const reviewOvertime: HrisContextValue['reviewOvertime'] = async (id, status) => {
     const target = overtimes.find((o) => o.id === id);
     if (!target) return { ok: false, error: 'Pengajuan lembur tidak ditemukan.' };
@@ -4840,9 +4899,12 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const reviewExitClearance = async (id: string, status: ApprovalStatus) => {
+  const reviewExitClearanceInternal = async (id: string, status: ApprovalStatus): Promise<void> => {
     const target = exitClearances.find((e) => e.id === id);
-    if (!target || !canReview(target.uid, target.supervisorUid)) return;
+    if (!target) throw new Error('Pengajuan exit clearance tidak ditemukan.');
+    if (!canReview(target.uid, target.supervisorUid)) {
+      throw new Error('Anda tidak berhak memutuskan exit clearance ini.');
+    }
     const reviewer = sanitizeString(currentUser?.name ?? 'HRD', 100);
     const nextChecklist =
       status === 'Disetujui'
@@ -4868,6 +4930,18 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const reviewExitClearance: HrisContextValue['reviewExitClearance'] = async (id, status) => {
+    try {
+      await reviewExitClearanceInternal(id, status);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Gagal menyimpan keputusan exit clearance.',
+      };
     }
   };
 
@@ -4940,7 +5014,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   // Pengaturan Kuota Izin / Cuti oleh HRD
   const updateLeaveQuota: HrisContextValue['updateLeaveQuota'] = async (uid, newQuota) => {
     if (!currentUser || currentUser.role !== 'hrd') return;
-    const cleanQuota = Math.max(0, Math.floor(newQuota));
+    // Batas kuota sama dengan editor kontrak (0-60 hari) supaya sisa cuti tidak mustahil.
+    const cleanQuota = Math.min(60, Math.max(0, Math.floor(Number(newQuota) || 0)));
+    const previousQuota = employees.find((e) => e.uid === uid)?.leaveQuota ?? 0;
     setEmployees((prev) =>
       prev.map((e) => (e.uid === uid ? { ...e, leaveQuota: cleanQuota } : e))
     );
@@ -4950,8 +5026,12 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           leaveQuota: cleanQuota,
           updatedAt: serverTimestamp(),
         });
-      } catch {
-        // ignore
+      } catch (err) {
+        // Kembalikan nilai lama supaya UI tidak menampilkan kuota yang tidak tersimpan.
+        setEmployees((prev) =>
+          prev.map((e) => (e.uid === uid ? { ...e, leaveQuota: previousQuota } : e))
+        );
+        throw err instanceof Error ? err : new Error('Gagal menyimpan kuota izin/cuti.');
       }
     }
   };
@@ -5224,10 +5304,15 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       : [...divisionShiftRules, resolveDivisionShiftRule(clean, divisionShiftRules)];
     setDivisionShiftRules(nextRules);
     saveStoredJson(LOCAL_DIVISION_SHIFT_RULES_KEY, nextRules);
-    void syncShiftConfigToFirestore(
-      { divisions: next, divisionShiftRules: nextRules },
-      currentUser?.name
-    );
+    if (isFirebaseSynced) {
+      const syncRes = await syncShiftConfigToFirestore(
+        { divisions: next, divisionShiftRules: nextRules },
+        currentUser?.name
+      );
+      if (!syncRes.ok) {
+        return { ok: false, error: syncRes.error ?? 'Gagal menyimpan divisi ke server.' };
+      }
+    }
     return { ok: true };
   };
 
@@ -5923,10 +6008,15 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     const nextRules = divisionShiftRules.filter((rule) => !same(rule.division));
     setDivisionShiftRules(nextRules);
     saveStoredJson(LOCAL_DIVISION_SHIFT_RULES_KEY, nextRules);
-    void syncShiftConfigToFirestore(
-      { divisions: next, divisionShiftRules: nextRules },
-      currentUser?.name
-    );
+    if (isFirebaseSynced) {
+      const syncRes = await syncShiftConfigToFirestore(
+        { divisions: next, divisionShiftRules: nextRules },
+        currentUser?.name
+      );
+      if (!syncRes.ok) {
+        return { ok: false, error: syncRes.error ?? 'Gagal menghapus divisi di server.' };
+      }
+    }
     if (shiftSwapDisabledDivisions.some(same)) {
       const nextDisabled = shiftSwapDisabledDivisions.filter((item) => !same(item));
       const nextPolicy = normalizeShiftSwapPolicy({ disabledDivisions: nextDisabled });
@@ -5954,10 +6044,18 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     saveStoredJson(LOCAL_DIVISION_SHIFT_RULES_KEY, []);
     setShiftSwapDisabledDivisions([]);
     saveStoredJson(LOCAL_SHIFT_SWAP_POLICY_KEY, DEFAULT_SHIFT_SWAP_POLICY);
-    void syncShiftConfigToFirestore(
-      { divisions: [], divisionShiftRules: [] },
-      currentUser?.name
-    );
+    if (isFirebaseSynced) {
+      const syncRes = await syncShiftConfigToFirestore(
+        { divisions: [], divisionShiftRules: [] },
+        currentUser?.name
+      );
+      if (!syncRes.ok) {
+        return {
+          ok: false,
+          error: syncRes.error ?? 'Gagal menghapus seluruh divisi di server.',
+        };
+      }
+    }
     if (isFirebaseSynced && currentUser?.role === 'hrd') {
       void setDoc(doc(db, 'appSettings', 'shift_swap_policy'), {
         disabledDivisions: [],

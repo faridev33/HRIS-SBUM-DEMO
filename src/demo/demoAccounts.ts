@@ -1,14 +1,20 @@
 /**
- * DAFTAR AKUN DEMO (50 akun) — aplikasi DEMO PT Sinar Bunga Mas.
+ * DAFTAR AKUN DEMO (50 akun baru) — aplikasi DEMO PT Sinar Bunga Mas.
  *
  * Berkas ini adalah SATU-SATUNYA sumber kebenaran daftar akun demo:
  *   1. UI login (src/shared/LoginView.tsx) menampilkan tombolnya.
  *   2. `scripts/generate-demo-sql.mjs` men-generate `supabase/04-demo-accounts.sql`
  *      dari daftar ini, sehingga tombol login dan baris database selalu sinkron.
  *
- * Semua akun memakai SATU kata sandi demo (lihat DEMO_PASSWORD). Nilai turunan
- * (NIK, kartu identitas, rekening, tunjangan, shift) dihitung deterministik dari
- * urutan seed supaya berkas ini tetap ringkas dan tidak pernah berubah acak.
+ * Seluruh 50 user baru masuk kerja tanggal 1 Januari 2026 (`2026-01-01`) dan
+ * riwayat jadwal/presensi/lembur-nya membentang hampir setahun penuh
+ * (Januari 2026 s/d Desember 2026).
+ *
+ * Sebagian user (8 dari 50) disimulasikan keluar kerja (resign) pada bulan yang
+ * tersebar acak sepanjang Februari s/d November 2026 — BUKAN semuanya di bulan
+ * Maret dan bukan seluruh 50 user. Setiap akun membawa data kepegawaian lengkap
+ * (Belum Menikah, Menikah, Cerai Hidup, Cerai Mati, serta jumlah anak dan
+ * tanggungan).
  *
  * PENTING: berkas ini HARUS bebas dari impor lain (dipakai oleh skrip Node).
  */
@@ -16,14 +22,27 @@
 export type DemoRole = 'hrd' | 'supervisor' | 'employee';
 export type DemoDivision = 'HRD' | 'Security' | 'Cleaning Service' | 'Operasional' | 'Keuangan';
 export type DemoGender = 'Laki-laki' | 'Perempuan';
-export type DemoMaritalStatus = 'Belum Menikah' | 'Menikah';
+export type DemoMaritalStatus = 'Belum Menikah' | 'Menikah' | 'Cerai Hidup' | 'Cerai Mati';
 export type DemoContractType = 'PKWT' | 'PKO' | 'PKWTT';
-export type DemoEducation = 'SMA/SMK' | 'D3' | 'S1';
+export type DemoEducation = 'SMA/SMK' | 'D3' | 'S1' | 'S2';
+export type DemoPayoutStatus = 'active' | 'resign_paid' | 'resign_hold';
 
 export const DEMO_EMAIL_DOMAIN = 'demo.sbe.local';
 export const DEMO_PASSWORD = 'DemoSbe2026!';
 /** Akun yang dipromosikan sebagai administrator utama (padanan bootstrap admin). */
 export const DEMO_BOOTSTRAP_ADMIN_EMAIL = `admin@${DEMO_EMAIL_DOMAIN}`;
+export const DEMO_JOIN_DATE = '2026-01-01';
+
+/** Komponen gaji demo milik satu akun (pengganti tunjangan tetap karyawan). */
+export interface DemoPayslipComponent {
+  /** ID deterministik, mis. `demo-comp-jabatan-<local>`. */
+  id: string;
+  name: string;
+  kind: 'earning' | 'deduction';
+  basis: 'nominal' | 'persenGajiPokok';
+  amount: number;
+  scope: 'employee';
+}
 
 export interface DemoAccount {
   email: string;
@@ -37,18 +56,24 @@ export interface DemoAccount {
   nik: string;
   supervisorEmail: string | null;
   attendanceExempt: boolean;
+  active: boolean;
+  resignDate: string | null;
+  payoutStatus: DemoPayoutStatus;
+  resignReason: string;
   joinDate: string;
   contractType: DemoContractType;
   contractEnd: string;
   baseSalary: number;
-  positionAllowance: number;
-  mealTransportAllowance: number;
+  /** Komponen gaji scope `employee` milik akun ini (dibayar penuh tiap bulan). */
+  payslipComponents: DemoPayslipComponent[];
   leaveQuota: number;
   gender: DemoGender;
   maritalStatus: DemoMaritalStatus;
   childrenCount: number;
   dependentsOthers: number;
   education: DemoEducation;
+  workRegion: string;
+  projectName: string;
   bankName: string;
   bankAccountName: string;
   bankAccountNumber: string;
@@ -60,9 +85,11 @@ export interface DemoAccount {
   birthPlace: string;
   birthDate: string;
   motherName: string;
+  emergencyContactName: string;
+  emergencyContactPhone: string;
 }
 
-/** Bibit ringkas; sisanya diturunkan oleh buildAccounts(). */
+/** Bibit ringkas; sisanya diturunkan deterministik oleh buildAccounts(). */
 interface DemoSeedRow {
   email: string;
   name: string;
@@ -70,69 +97,725 @@ interface DemoSeedRow {
   role: DemoRole;
   division: DemoDivision;
   gender: DemoGender;
-  joinDate: string;
   contractType: DemoContractType;
   baseSalary: number;
+  maritalStatus: DemoMaritalStatus;
+  childrenCount: number;
+  dependentsOthers?: number;
+  education?: DemoEducation;
+  resignDate?: string;
+  payoutStatus?: 'resign_paid' | 'resign_hold';
+  resignReason?: string;
 }
 
 const SEED: DemoSeedRow[] = [
   // ---------------------------------------------------------------- HRD (4)
-  // Staf kantor: `attendance_exempt = true` (tidak wajib presensi).
-  { email: 'admin', name: 'Fikri Ramadhan', position: 'Manajer HRD', role: 'hrd', division: 'HRD', gender: 'Laki-laki', joinDate: '2021-02-01', contractType: 'PKWTT', baseSalary: 9500000 },
-  { email: 'hrd.payroll', name: 'Dewi Anggraini', position: 'Staf Payroll', role: 'hrd', division: 'HRD', gender: 'Perempuan', joinDate: '2022-03-14', contractType: 'PKWTT', baseSalary: 6500000 },
-  { email: 'hrd.rekrutmen', name: 'Rizky Pratama', position: 'Staf Rekrutmen', role: 'hrd', division: 'HRD', gender: 'Laki-laki', joinDate: '2023-07-03', contractType: 'PKWT', baseSalary: 6000000 },
-  { email: 'hrd.umum', name: 'Sari Wulandari', position: 'Staf Umum & GA', role: 'hrd', division: 'HRD', gender: 'Perempuan', joinDate: '2023-01-09', contractType: 'PKWT', baseSalary: 5800000 },
+  {
+    email: 'admin',
+    name: 'Bagus Prakoso',
+    position: 'Manajer HRD',
+    role: 'hrd',
+    division: 'HRD',
+    gender: 'Laki-laki',
+    contractType: 'PKWTT',
+    baseSalary: 9800000,
+    maritalStatus: 'Menikah',
+    childrenCount: 2,
+    dependentsOthers: 0,
+    education: 'S2',
+  },
+  {
+    email: 'hrd.kompensasi',
+    name: 'Nadia Kusuma',
+    position: 'Spesialis Payroll & Benefit',
+    role: 'hrd',
+    division: 'HRD',
+    gender: 'Perempuan',
+    contractType: 'PKWTT',
+    baseSalary: 6800000,
+    maritalStatus: 'Menikah',
+    childrenCount: 1,
+    dependentsOthers: 0,
+    education: 'S1',
+  },
+  {
+    email: 'hrd.rekrut',
+    name: 'Dimas Prasetya',
+    position: 'Staf Rekrutmen & Pelatihan',
+    role: 'hrd',
+    division: 'HRD',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 6100000,
+    maritalStatus: 'Belum Menikah',
+    childrenCount: 0,
+    dependentsOthers: 1,
+    education: 'S1',
+  },
+  {
+    email: 'hrd.personalia',
+    name: 'Ratih Purnamasari',
+    position: 'Staf Personalia & GA',
+    role: 'hrd',
+    division: 'HRD',
+    gender: 'Perempuan',
+    contractType: 'PKWT',
+    baseSalary: 5900000,
+    maritalStatus: 'Cerai Hidup',
+    childrenCount: 1,
+    dependentsOthers: 0,
+    education: 'S1',
+  },
+
   // ------------------------------------------------------- Supervisor (6)
-  { email: 'spv.security1', name: 'Bambang Sutrisno', position: 'Koordinator Security', role: 'supervisor', division: 'Security', gender: 'Laki-laki', joinDate: '2020-06-15', contractType: 'PKWTT', baseSalary: 5800000 },
-  { email: 'spv.security2', name: 'Agus Salim', position: 'Koordinator Security', role: 'supervisor', division: 'Security', gender: 'Laki-laki', joinDate: '2022-02-01', contractType: 'PKWT', baseSalary: 5500000 },
-  { email: 'spv.cs1', name: 'Nurhayati', position: 'Koordinator Cleaning Service', role: 'supervisor', division: 'Cleaning Service', gender: 'Perempuan', joinDate: '2021-05-10', contractType: 'PKWTT', baseSalary: 5200000 },
-  { email: 'spv.ops1', name: 'Hendra Gunawan', position: 'Koordinator Operasional', role: 'supervisor', division: 'Operasional', gender: 'Laki-laki', joinDate: '2020-01-06', contractType: 'PKWTT', baseSalary: 6000000 },
-  { email: 'spv.ops2', name: 'Yusuf Maulana', position: 'Koordinator Operasional', role: 'supervisor', division: 'Operasional', gender: 'Laki-laki', joinDate: '2022-08-01', contractType: 'PKWT', baseSalary: 5700000 },
-  { email: 'spv.fin1', name: 'Ratna Sari Dewi', position: 'Koordinator Keuangan', role: 'supervisor', division: 'Keuangan', gender: 'Perempuan', joinDate: '2021-09-01', contractType: 'PKWTT', baseSalary: 6200000 },
+  {
+    email: 'spv.sec1',
+    name: 'Taufik Hidayatullah',
+    position: 'Koordinator Security Shift A',
+    role: 'supervisor',
+    division: 'Security',
+    gender: 'Laki-laki',
+    contractType: 'PKWTT',
+    baseSalary: 6000000,
+    maritalStatus: 'Menikah',
+    childrenCount: 3,
+    dependentsOthers: 0,
+    education: 'D3',
+  },
+  {
+    email: 'spv.sec2',
+    name: 'Antonius Wibowo',
+    position: 'Koordinator Security Shift B',
+    role: 'supervisor',
+    division: 'Security',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 5600000,
+    maritalStatus: 'Cerai Hidup',
+    childrenCount: 2,
+    dependentsOthers: 0,
+    education: 'SMA/SMK',
+  },
+  {
+    email: 'spv.cs1',
+    name: 'Endang Sulistyowati',
+    position: 'Koordinator Cleaning Service',
+    role: 'supervisor',
+    division: 'Cleaning Service',
+    gender: 'Perempuan',
+    contractType: 'PKWTT',
+    baseSalary: 5400000,
+    maritalStatus: 'Cerai Mati',
+    childrenCount: 2,
+    dependentsOthers: 1,
+    education: 'D3',
+  },
+  {
+    email: 'spv.ops1',
+    name: 'Wahyu Nugraha',
+    position: 'Koordinator Operasional Area 1',
+    role: 'supervisor',
+    division: 'Operasional',
+    gender: 'Laki-laki',
+    contractType: 'PKWTT',
+    baseSalary: 6200000,
+    maritalStatus: 'Menikah',
+    childrenCount: 2,
+    dependentsOthers: 0,
+    education: 'S1',
+  },
+  {
+    email: 'spv.ops2',
+    name: 'Rendi Kurnia',
+    position: 'Koordinator Operasional Area 2',
+    role: 'supervisor',
+    division: 'Operasional',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 5800000,
+    maritalStatus: 'Belum Menikah',
+    childrenCount: 0,
+    dependentsOthers: 1,
+    education: 'D3',
+  },
+  {
+    email: 'spv.keu1',
+    name: 'Melinda Hartono',
+    position: 'Koordinator Keuangan',
+    role: 'supervisor',
+    division: 'Keuangan',
+    gender: 'Perempuan',
+    contractType: 'PKWTT',
+    baseSalary: 6400000,
+    maritalStatus: 'Menikah',
+    childrenCount: 1,
+    dependentsOthers: 0,
+    education: 'S1',
+  },
+
   // -------------------------------------------- Karyawan — Security (12)
-  { email: 'kry.101', name: 'Slamet Riyadi', position: 'Anggota Security', role: 'employee', division: 'Security', gender: 'Laki-laki', joinDate: '2022-04-01', contractType: 'PKWT', baseSalary: 4400000 },
-  { email: 'kry.102', name: 'Joko Susilo', position: 'Anggota Security', role: 'employee', division: 'Security', gender: 'Laki-laki', joinDate: '2022-06-13', contractType: 'PKWT', baseSalary: 4400000 },
-  { email: 'kry.103', name: 'Ahmad Fauzi', position: 'Anggota Security', role: 'employee', division: 'Security', gender: 'Laki-laki', joinDate: '2023-01-16', contractType: 'PKWT', baseSalary: 4400000 },
-  { email: 'kry.104', name: 'Budi Santoso', position: 'Anggota Security', role: 'employee', division: 'Security', gender: 'Laki-laki', joinDate: '2023-03-06', contractType: 'PKWT', baseSalary: 4400000 },
-  { email: 'kry.105', name: 'Dedi Kurniawan', position: 'Anggota Security', role: 'employee', division: 'Security', gender: 'Laki-laki', joinDate: '2023-08-01', contractType: 'PKO', baseSalary: 4300000 },
-  { email: 'kry.106', name: 'Eko Prasetyo', position: 'Anggota Security', role: 'employee', division: 'Security', gender: 'Laki-laki', joinDate: '2024-02-05', contractType: 'PKWT', baseSalary: 4400000 },
-  { email: 'kry.107', name: 'Farid Maulana', position: 'Anggota Security', role: 'employee', division: 'Security', gender: 'Laki-laki', joinDate: '2024-05-02', contractType: 'PKWT', baseSalary: 4400000 },
-  { email: 'kry.108', name: 'Gunawan Wibisono', position: 'Anggota Security', role: 'employee', division: 'Security', gender: 'Laki-laki', joinDate: '2024-09-02', contractType: 'PKWT', baseSalary: 4400000 },
-  { email: 'kry.109', name: 'Heri Setiawan', position: 'Anggota Security', role: 'employee', division: 'Security', gender: 'Laki-laki', joinDate: '2025-01-06', contractType: 'PKWT', baseSalary: 4500000 },
-  { email: 'kry.110', name: 'Irfan Hidayat', position: 'Anggota Security', role: 'employee', division: 'Security', gender: 'Laki-laki', joinDate: '2025-03-03', contractType: 'PKWT', baseSalary: 4500000 },
-  { email: 'kry.111', name: 'Jaka Permana', position: 'Anggota Security', role: 'employee', division: 'Security', gender: 'Laki-laki', joinDate: '2025-07-07', contractType: 'PKWT', baseSalary: 4500000 },
-  { email: 'kry.112', name: 'Kurnia Sandi', position: 'Anggota Security', role: 'employee', division: 'Security', gender: 'Laki-laki', joinDate: '2025-10-06', contractType: 'PKWT', baseSalary: 4500000 },
+  {
+    email: 'usr.201',
+    name: 'Aditya Mahendra',
+    position: 'Anggota Security',
+    role: 'employee',
+    division: 'Security',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 4500000,
+    maritalStatus: 'Belum Menikah',
+    childrenCount: 0,
+    dependentsOthers: 0,
+  },
+  {
+    email: 'usr.202',
+    name: 'Rama Wijaksono',
+    position: 'Anggota Security',
+    role: 'employee',
+    division: 'Security',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 4500000,
+    maritalStatus: 'Menikah',
+    childrenCount: 2,
+    dependentsOthers: 0,
+  },
+  {
+    email: 'usr.203',
+    name: 'Ilham Saputro',
+    position: 'Anggota Security',
+    role: 'employee',
+    division: 'Security',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 4500000,
+    maritalStatus: 'Menikah',
+    childrenCount: 1,
+    dependentsOthers: 1,
+    resignDate: '2026-02-13',
+    payoutStatus: 'resign_paid',
+    resignReason: 'Pindah domisili mengikuti keluarga ke Jawa Tengah.',
+  },
+  {
+    email: 'usr.204',
+    name: 'Teguh Santosa',
+    position: 'Anggota Security',
+    role: 'employee',
+    division: 'Security',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 4500000,
+    maritalStatus: 'Cerai Hidup',
+    childrenCount: 1,
+    dependentsOthers: 0,
+  },
+  {
+    email: 'usr.205',
+    name: 'Galih Permadi',
+    position: 'Anggota Security',
+    role: 'employee',
+    division: 'Security',
+    gender: 'Laki-laki',
+    contractType: 'PKO',
+    baseSalary: 4350000,
+    maritalStatus: 'Belum Menikah',
+    childrenCount: 0,
+    dependentsOthers: 1,
+  },
+  {
+    email: 'usr.206',
+    name: 'Yoga Pratama',
+    position: 'Anggota Security',
+    role: 'employee',
+    division: 'Security',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 4500000,
+    maritalStatus: 'Menikah',
+    childrenCount: 3,
+    dependentsOthers: 0,
+  },
+  {
+    email: 'usr.207',
+    name: 'Reza Alamsyah',
+    position: 'Anggota Security',
+    role: 'employee',
+    division: 'Security',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 4500000,
+    maritalStatus: 'Belum Menikah',
+    childrenCount: 0,
+    dependentsOthers: 0,
+    resignDate: '2026-03-19',
+    payoutStatus: 'resign_hold',
+    resignReason: 'Mengundurkan diri sebelum pengembalian seragam lengkap.',
+  },
+  {
+    email: 'usr.208',
+    name: 'Haris Munandar',
+    position: 'Anggota Security',
+    role: 'employee',
+    division: 'Security',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 4500000,
+    maritalStatus: 'Menikah',
+    childrenCount: 0,
+    dependentsOthers: 0,
+  },
+  {
+    email: 'usr.209',
+    name: 'Nugroho Susanto',
+    position: 'Anggota Security',
+    role: 'employee',
+    division: 'Security',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 4500000,
+    maritalStatus: 'Cerai Mati',
+    childrenCount: 2,
+    dependentsOthers: 0,
+  },
+  {
+    email: 'usr.210',
+    name: 'Danang Herlambang',
+    position: 'Anggota Security',
+    role: 'employee',
+    division: 'Security',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 4500000,
+    maritalStatus: 'Menikah',
+    childrenCount: 2,
+    dependentsOthers: 1,
+  },
+  {
+    email: 'usr.211',
+    name: 'Ferry Oktavianus',
+    position: 'Anggota Security',
+    role: 'employee',
+    division: 'Security',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 4500000,
+    maritalStatus: 'Belum Menikah',
+    childrenCount: 0,
+    dependentsOthers: 0,
+  },
+  {
+    email: 'usr.212',
+    name: 'Bima Sakti Putra',
+    position: 'Anggota Security',
+    role: 'employee',
+    division: 'Security',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 4500000,
+    maritalStatus: 'Menikah',
+    childrenCount: 1,
+    dependentsOthers: 0,
+  },
+
   // ------------------------------------ Karyawan — Cleaning Service (9)
-  { email: 'kry.113', name: 'Lestari Ningsih', position: 'Petugas Cleaning Service', role: 'employee', division: 'Cleaning Service', gender: 'Perempuan', joinDate: '2022-05-09', contractType: 'PKWT', baseSalary: 4200000 },
-  { email: 'kry.114', name: 'Murni Astuti', position: 'Petugas Cleaning Service', role: 'employee', division: 'Cleaning Service', gender: 'Perempuan', joinDate: '2022-11-01', contractType: 'PKWT', baseSalary: 4200000 },
-  { email: 'kry.115', name: 'Novi Rahmawati', position: 'Petugas Cleaning Service', role: 'employee', division: 'Cleaning Service', gender: 'Perempuan', joinDate: '2023-04-03', contractType: 'PKWT', baseSalary: 4200000 },
-  { email: 'kry.116', name: 'Padmi Suryani', position: 'Petugas Cleaning Service', role: 'employee', division: 'Cleaning Service', gender: 'Perempuan', joinDate: '2023-09-04', contractType: 'PKWT', baseSalary: 4200000 },
-  { email: 'kry.117', name: 'Qori Amelia', position: 'Petugas Cleaning Service', role: 'employee', division: 'Cleaning Service', gender: 'Perempuan', joinDate: '2024-01-08', contractType: 'PKO', baseSalary: 4100000 },
-  { email: 'kry.118', name: 'Rina Marlina', position: 'Petugas Cleaning Service', role: 'employee', division: 'Cleaning Service', gender: 'Perempuan', joinDate: '2024-06-03', contractType: 'PKWT', baseSalary: 4300000 },
-  { email: 'kry.119', name: 'Siti Aminah', position: 'Petugas Cleaning Service', role: 'employee', division: 'Cleaning Service', gender: 'Perempuan', joinDate: '2024-11-04', contractType: 'PKWT', baseSalary: 4300000 },
-  { email: 'kry.120', name: 'Tuti Herawati', position: 'Petugas Cleaning Service', role: 'employee', division: 'Cleaning Service', gender: 'Perempuan', joinDate: '2025-04-07', contractType: 'PKWT', baseSalary: 4300000 },
-  { email: 'kry.121', name: 'Umi Kalsum', position: 'Petugas Cleaning Service', role: 'employee', division: 'Cleaning Service', gender: 'Perempuan', joinDate: '2025-08-04', contractType: 'PKWT', baseSalary: 4300000 },
+  {
+    email: 'usr.213',
+    name: 'Fitri Handayani',
+    position: 'Petugas Cleaning Service',
+    role: 'employee',
+    division: 'Cleaning Service',
+    gender: 'Perempuan',
+    contractType: 'PKWT',
+    baseSalary: 4250000,
+    maritalStatus: 'Menikah',
+    childrenCount: 2,
+    dependentsOthers: 0,
+  },
+  {
+    email: 'usr.214',
+    name: 'Yanti Suryaningsih',
+    position: 'Petugas Cleaning Service',
+    role: 'employee',
+    division: 'Cleaning Service',
+    gender: 'Perempuan',
+    contractType: 'PKWT',
+    baseSalary: 4250000,
+    maritalStatus: 'Cerai Hidup',
+    childrenCount: 2,
+    dependentsOthers: 0,
+  },
+  {
+    email: 'usr.215',
+    name: 'Rini Anggraini',
+    position: 'Petugas Cleaning Service',
+    role: 'employee',
+    division: 'Cleaning Service',
+    gender: 'Perempuan',
+    contractType: 'PKWT',
+    baseSalary: 4250000,
+    maritalStatus: 'Belum Menikah',
+    childrenCount: 0,
+    dependentsOthers: 1,
+    resignDate: '2026-04-07',
+    payoutStatus: 'resign_paid',
+    resignReason: 'Melanjutkan usaha keluarga di daerah asal.',
+  },
+  {
+    email: 'usr.216',
+    name: 'Dewi Kartikasari',
+    position: 'Petugas Cleaning Service',
+    role: 'employee',
+    division: 'Cleaning Service',
+    gender: 'Perempuan',
+    contractType: 'PKWT',
+    baseSalary: 4250000,
+    maritalStatus: 'Menikah',
+    childrenCount: 4,
+    dependentsOthers: 0,
+  },
+  {
+    email: 'usr.217',
+    name: 'Maya Puspita',
+    position: 'Petugas Cleaning Service',
+    role: 'employee',
+    division: 'Cleaning Service',
+    gender: 'Perempuan',
+    contractType: 'PKO',
+    baseSalary: 4150000,
+    maritalStatus: 'Belum Menikah',
+    childrenCount: 0,
+    dependentsOthers: 0,
+  },
+  {
+    email: 'usr.218',
+    name: 'Tri Wahyuningsih',
+    position: 'Petugas Cleaning Service',
+    role: 'employee',
+    division: 'Cleaning Service',
+    gender: 'Perempuan',
+    contractType: 'PKWT',
+    baseSalary: 4300000,
+    maritalStatus: 'Cerai Mati',
+    childrenCount: 3,
+    dependentsOthers: 0,
+  },
+  {
+    email: 'usr.219',
+    name: 'Lia Nurjanah',
+    position: 'Petugas Cleaning Service',
+    role: 'employee',
+    division: 'Cleaning Service',
+    gender: 'Perempuan',
+    contractType: 'PKWT',
+    baseSalary: 4300000,
+    maritalStatus: 'Menikah',
+    childrenCount: 1,
+    dependentsOthers: 0,
+  },
+  {
+    email: 'usr.220',
+    name: 'Eka Setiawati',
+    position: 'Petugas Cleaning Service',
+    role: 'employee',
+    division: 'Cleaning Service',
+    gender: 'Perempuan',
+    contractType: 'PKWT',
+    baseSalary: 4300000,
+    maritalStatus: 'Cerai Hidup',
+    childrenCount: 0,
+    dependentsOthers: 1,
+    resignDate: '2026-05-22',
+    payoutStatus: 'resign_hold',
+    resignReason: 'Berhenti mendadak tanpa serah terima kartu akses.',
+  },
+  {
+    email: 'usr.221',
+    name: 'Wulan Dariati',
+    position: 'Petugas Cleaning Service',
+    role: 'employee',
+    division: 'Cleaning Service',
+    gender: 'Perempuan',
+    contractType: 'PKWT',
+    baseSalary: 4300000,
+    maritalStatus: 'Menikah',
+    childrenCount: 2,
+    dependentsOthers: 0,
+  },
+
   // -------------------------------------- Karyawan — Operasional (13)
-  { email: 'kry.122', name: 'Vina Oktaviani', position: 'Staf Operasional', role: 'employee', division: 'Operasional', gender: 'Perempuan', joinDate: '2022-03-07', contractType: 'PKWT', baseSalary: 4600000 },
-  { email: 'kry.123', name: 'Wahyu Setiadi', position: 'Staf Operasional', role: 'employee', division: 'Operasional', gender: 'Laki-laki', joinDate: '2022-09-05', contractType: 'PKWT', baseSalary: 4600000 },
-  { email: 'kry.124', name: 'Xaverius Sitorus', position: 'Staf Operasional', role: 'employee', division: 'Operasional', gender: 'Laki-laki', joinDate: '2023-02-06', contractType: 'PKWT', baseSalary: 4600000 },
-  { email: 'kry.125', name: 'Yudi Hartono', position: 'Staf Operasional', role: 'employee', division: 'Operasional', gender: 'Laki-laki', joinDate: '2023-06-05', contractType: 'PKWT', baseSalary: 4600000 },
-  { email: 'kry.126', name: 'Zainal Abidin', position: 'Staf Operasional', role: 'employee', division: 'Operasional', gender: 'Laki-laki', joinDate: '2023-10-02', contractType: 'PKWT', baseSalary: 4600000 },
-  { email: 'kry.127', name: 'Ade Saputra', position: 'Staf Operasional', role: 'employee', division: 'Operasional', gender: 'Laki-laki', joinDate: '2024-02-05', contractType: 'PKWT', baseSalary: 4700000 },
-  { email: 'kry.128', name: 'Bayu Nugroho', position: 'Staf Operasional', role: 'employee', division: 'Operasional', gender: 'Laki-laki', joinDate: '2024-05-06', contractType: 'PKWT', baseSalary: 4700000 },
-  { email: 'kry.129', name: 'Citra Ayu Lestari', position: 'Staf Operasional', role: 'employee', division: 'Operasional', gender: 'Perempuan', joinDate: '2024-08-05', contractType: 'PKWT', baseSalary: 4700000 },
-  { email: 'kry.130', name: 'Dwi Handoko', position: 'Staf Operasional', role: 'employee', division: 'Operasional', gender: 'Laki-laki', joinDate: '2024-12-02', contractType: 'PKO', baseSalary: 4500000 },
-  { email: 'kry.131', name: 'Erna Susanti', position: 'Staf Operasional', role: 'employee', division: 'Operasional', gender: 'Perempuan', joinDate: '2025-02-03', contractType: 'PKWT', baseSalary: 4700000 },
-  { email: 'kry.132', name: 'Fajar Ramadhan', position: 'Staf Operasional', role: 'employee', division: 'Operasional', gender: 'Laki-laki', joinDate: '2025-06-02', contractType: 'PKWT', baseSalary: 4700000 },
-  { email: 'kry.133', name: 'Gilang Saputra', position: 'Staf Operasional', role: 'employee', division: 'Operasional', gender: 'Laki-laki', joinDate: '2025-09-01', contractType: 'PKWT', baseSalary: 4700000 },
-  { email: 'kry.134', name: 'Hana Pertiwi', position: 'Staf Operasional', role: 'employee', division: 'Operasional', gender: 'Perempuan', joinDate: '2025-11-03', contractType: 'PKWT', baseSalary: 4700000 },
+  {
+    email: 'usr.222',
+    name: 'Nisa Oktaviana',
+    position: 'Staf Operasional',
+    role: 'employee',
+    division: 'Operasional',
+    gender: 'Perempuan',
+    contractType: 'PKWT',
+    baseSalary: 4650000,
+    maritalStatus: 'Belum Menikah',
+    childrenCount: 0,
+    dependentsOthers: 0,
+    education: 'D3',
+  },
+  {
+    email: 'usr.223',
+    name: 'Rizki Ramadhan',
+    position: 'Staf Operasional',
+    role: 'employee',
+    division: 'Operasional',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 4650000,
+    maritalStatus: 'Menikah',
+    childrenCount: 1,
+    dependentsOthers: 0,
+    education: 'D3',
+  },
+  {
+    email: 'usr.224',
+    name: 'Alvin Simanjuntak',
+    position: 'Staf Operasional',
+    role: 'employee',
+    division: 'Operasional',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 4650000,
+    maritalStatus: 'Menikah',
+    childrenCount: 3,
+    dependentsOthers: 0,
+    education: 'S1',
+  },
+  {
+    email: 'usr.225',
+    name: 'Hafizurahman',
+    position: 'Staf Operasional',
+    role: 'employee',
+    division: 'Operasional',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 4650000,
+    maritalStatus: 'Belum Menikah',
+    childrenCount: 0,
+    dependentsOthers: 1,
+    resignDate: '2026-07-09',
+    payoutStatus: 'resign_paid',
+    resignReason: 'Diterima bekerja di perusahaan lain dekat rumah.',
+  },
+  {
+    email: 'usr.226',
+    name: 'Bagas Adi Nugroho',
+    position: 'Staf Operasional',
+    role: 'employee',
+    division: 'Operasional',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 4650000,
+    maritalStatus: 'Cerai Hidup',
+    childrenCount: 2,
+    dependentsOthers: 0,
+  },
+  {
+    email: 'usr.227',
+    name: 'Kevin Tanuwijaya',
+    position: 'Staf Operasional',
+    role: 'employee',
+    division: 'Operasional',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 4750000,
+    maritalStatus: 'Menikah',
+    childrenCount: 0,
+    dependentsOthers: 0,
+    education: 'S1',
+  },
+  {
+    email: 'usr.228',
+    name: 'Surya Darmawan',
+    position: 'Staf Operasional',
+    role: 'employee',
+    division: 'Operasional',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 4750000,
+    maritalStatus: 'Menikah',
+    childrenCount: 2,
+    dependentsOthers: 1,
+  },
+  {
+    email: 'usr.229',
+    name: 'Anisa Larasati',
+    position: 'Staf Operasional',
+    role: 'employee',
+    division: 'Operasional',
+    gender: 'Perempuan',
+    contractType: 'PKWT',
+    baseSalary: 4750000,
+    maritalStatus: 'Belum Menikah',
+    childrenCount: 0,
+    dependentsOthers: 0,
+    education: 'S1',
+  },
+  {
+    email: 'usr.230',
+    name: 'Rendra Saputra',
+    position: 'Staf Operasional',
+    role: 'employee',
+    division: 'Operasional',
+    gender: 'Laki-laki',
+    contractType: 'PKO',
+    baseSalary: 4550000,
+    maritalStatus: 'Cerai Mati',
+    childrenCount: 1,
+    dependentsOthers: 1,
+    resignDate: '2026-08-28',
+    payoutStatus: 'resign_paid',
+    resignReason: 'Mengurus anak di kampung halaman.',
+  },
+  {
+    email: 'usr.231',
+    name: 'Putri Maharani',
+    position: 'Staf Operasional',
+    role: 'employee',
+    division: 'Operasional',
+    gender: 'Perempuan',
+    contractType: 'PKWT',
+    baseSalary: 4750000,
+    maritalStatus: 'Menikah',
+    childrenCount: 1,
+    dependentsOthers: 0,
+    education: 'D3',
+  },
+  {
+    email: 'usr.232',
+    name: 'Farhan Syahputra',
+    position: 'Staf Operasional',
+    role: 'employee',
+    division: 'Operasional',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 4750000,
+    maritalStatus: 'Belum Menikah',
+    childrenCount: 0,
+    dependentsOthers: 2,
+  },
+  {
+    email: 'usr.233',
+    name: 'Naufal Firdaus',
+    position: 'Staf Operasional',
+    role: 'employee',
+    division: 'Operasional',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 4750000,
+    maritalStatus: 'Menikah',
+    childrenCount: 3,
+    dependentsOthers: 0,
+  },
+  {
+    email: 'usr.234',
+    name: 'Tiara Kusumawardani',
+    position: 'Staf Operasional',
+    role: 'employee',
+    division: 'Operasional',
+    gender: 'Perempuan',
+    contractType: 'PKWT',
+    baseSalary: 4750000,
+    maritalStatus: 'Cerai Hidup',
+    childrenCount: 1,
+    dependentsOthers: 0,
+    resignDate: '2026-10-16',
+    payoutStatus: 'resign_hold',
+    resignReason: 'Menunggu verifikasi serah terima perlengkapan lapangan.',
+  },
+
   // ---------------------------------------- Karyawan — Keuangan (6)
-  { email: 'kry.135', name: 'Indah Permata Sari', position: 'Staf Keuangan', role: 'employee', division: 'Keuangan', gender: 'Perempuan', joinDate: '2022-07-04', contractType: 'PKWT', baseSalary: 5000000 },
-  { email: 'kry.136', name: 'Joni Iskandar', position: 'Staf Keuangan', role: 'employee', division: 'Keuangan', gender: 'Laki-laki', joinDate: '2023-03-06', contractType: 'PKWT', baseSalary: 5000000 },
-  { email: 'kry.137', name: 'Kartika Dewi', position: 'Staf Keuangan', role: 'employee', division: 'Keuangan', gender: 'Perempuan', joinDate: '2023-11-06', contractType: 'PKWT', baseSalary: 5000000 },
-  { email: 'kry.138', name: 'Lukman Hakim', position: 'Staf Keuangan', role: 'employee', division: 'Keuangan', gender: 'Laki-laki', joinDate: '2024-04-01', contractType: 'PKWT', baseSalary: 5100000 },
-  { email: 'kry.139', name: 'Mega Wulandari', position: 'Staf Keuangan', role: 'employee', division: 'Keuangan', gender: 'Perempuan', joinDate: '2025-05-05', contractType: 'PKWT', baseSalary: 5100000 },
-  { email: 'kry.140', name: 'Nanda Pratama', position: 'Staf Keuangan', role: 'employee', division: 'Keuangan', gender: 'Laki-laki', joinDate: '2025-12-01', contractType: 'PKWT', baseSalary: 5100000 },
+  {
+    email: 'usr.235',
+    name: 'Shinta Febriani',
+    position: 'Staf Keuangan',
+    role: 'employee',
+    division: 'Keuangan',
+    gender: 'Perempuan',
+    contractType: 'PKWT',
+    baseSalary: 5100000,
+    maritalStatus: 'Menikah',
+    childrenCount: 2,
+    dependentsOthers: 0,
+    education: 'S1',
+  },
+  {
+    email: 'usr.236',
+    name: 'Ardian Kusnadi',
+    position: 'Staf Keuangan',
+    role: 'employee',
+    division: 'Keuangan',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 5100000,
+    maritalStatus: 'Belum Menikah',
+    childrenCount: 0,
+    dependentsOthers: 0,
+    education: 'S1',
+  },
+  {
+    email: 'usr.237',
+    name: 'Clarissa Nathania',
+    position: 'Staf Keuangan',
+    role: 'employee',
+    division: 'Keuangan',
+    gender: 'Perempuan',
+    contractType: 'PKWT',
+    baseSalary: 5100000,
+    maritalStatus: 'Menikah',
+    childrenCount: 1,
+    dependentsOthers: 0,
+    education: 'S1',
+  },
+  {
+    email: 'usr.238',
+    name: 'Yohanes Pramono',
+    position: 'Staf Keuangan',
+    role: 'employee',
+    division: 'Keuangan',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 5200000,
+    maritalStatus: 'Cerai Mati',
+    childrenCount: 2,
+    dependentsOthers: 0,
+    education: 'D3',
+  },
+  {
+    email: 'usr.239',
+    name: 'Aulia Rahmadani',
+    position: 'Staf Keuangan',
+    role: 'employee',
+    division: 'Keuangan',
+    gender: 'Perempuan',
+    contractType: 'PKWT',
+    baseSalary: 5200000,
+    maritalStatus: 'Belum Menikah',
+    childrenCount: 0,
+    dependentsOthers: 1,
+    education: 'S1',
+    resignDate: '2026-11-11',
+    payoutStatus: 'resign_paid',
+    resignReason: 'Melanjutkan studi magister akuntansi.',
+  },
+  {
+    email: 'usr.240',
+    name: 'Fikrianto Utomo',
+    position: 'Staf Keuangan',
+    role: 'employee',
+    division: 'Keuangan',
+    gender: 'Laki-laki',
+    contractType: 'PKWT',
+    baseSalary: 5200000,
+    maritalStatus: 'Menikah',
+    childrenCount: 3,
+    dependentsOthers: 0,
+    education: 'S1',
+  },
 ];
 
 const DIVISION_PREFIX: Record<DemoDivision, string> = {
@@ -153,8 +836,23 @@ const SHIFT_BY_DIVISION: Record<DemoDivision, (indexInDivision: number) => strin
 };
 
 const DEMO_BANKS = ['BCA', 'Mandiri', 'BRI', 'BNI'];
-const DEMO_BIRTH_PLACES = ['Jakarta', 'Bogor', 'Bekasi', 'Depok', 'Tangerang'];
-const DEMO_MOTHERS = ['Siti Rahayu', 'Sri Lestari', 'Yuliana', 'Kartini', 'Sulastri'];
+const DEMO_BIRTH_PLACES = ['Jakarta', 'Bogor', 'Bekasi', 'Depok', 'Tangerang', 'Bandung', 'Semarang'];
+const DEMO_WORK_REGIONS = ['DKI Jakarta', 'Bekasi', 'Tangerang', 'Depok', 'Bogor'];
+const DEMO_PROJECTS: Record<DemoDivision, string> = {
+  HRD: 'Kantor Pusat PT Sinar Bunga Mas',
+  Security: 'Pengamanan Gedung & Area Kantor Pusat',
+  'Cleaning Service': 'Kebersihan Gedung & Area Utama',
+  Operasional: 'Operasional Logistik & Layanan Klien',
+  Keuangan: 'Administrasi Keuangan Kantor Pusat',
+};
+const DEMO_MOTHERS = ['Endah Wahyuni', 'Sumarni', 'Ratna Dewi', 'Kusmiyati', 'Nuraini', 'Aminah'];
+const DEMO_STREETS = [
+  'Jl. Sudirman Kav.',
+  'Jl. Gatot Subroto No.',
+  'Jl. Ahmad Yani No.',
+  'Jl. Diponegoro No.',
+  'Jl. Veteran Raya No.',
+];
 const DEMO_EDUCATION: DemoEducation[] = ['SMA/SMK', 'D3', 'S1'];
 
 function pad(value: number, length: number): string {
@@ -184,9 +882,20 @@ function buildAccounts(): DemoAccount[] {
     usedByDivision.set(row.division, indexInDivision + 1);
 
     const supervisors = supervisorsByDivision.get(row.division) ?? [];
-    const married = index % 3 === 0;
-    const childrenCount = married ? index % 3 : 0;
     const role = row.role;
+    const resignDate = row.resignDate ?? null;
+    const active = !resignDate;
+    const payoutStatus: DemoPayoutStatus = resignDate ? row.payoutStatus ?? 'resign_paid' : 'active';
+    const firstName = row.name.split(' ')[0];
+    const jabatanAmount =
+      role === 'hrd'
+        ? row.position.startsWith('Manajer')
+          ? 2500000
+          : 600000
+        : role === 'supervisor'
+          ? 1250000
+          : 400000;
+    const makanAmount = role === 'hrd' ? 800000 : role === 'supervisor' ? 750000 : 650000;
 
     return {
       email: `${row.email}@${DEMO_EMAIL_DOMAIN}`,
@@ -202,30 +911,53 @@ function buildAccounts(): DemoAccount[] {
           ? `${supervisors[indexInDivision % supervisors.length]}@${DEMO_EMAIL_DOMAIN}`
           : null,
       attendanceExempt: role === 'hrd',
-      joinDate: row.joinDate,
+      active,
+      resignDate,
+      payoutStatus,
+      resignReason: row.resignReason ?? '',
+      joinDate: DEMO_JOIN_DATE,
       contractType: row.contractType,
-      contractEnd: addYears(row.joinDate, row.contractType === 'PKWTT' ? 5 : row.contractType === 'PKWT' ? 2 : 1),
+      contractEnd: addYears(DEMO_JOIN_DATE, row.contractType === 'PKWTT' ? 5 : row.contractType === 'PKWT' ? 2 : 1),
       baseSalary: row.baseSalary,
-      positionAllowance:
-        role === 'hrd' ? (row.position.startsWith('Manajer') ? 2500000 : 500000) : role === 'supervisor' ? 1200000 : 350000,
-      mealTransportAllowance: role === 'hrd' ? 750000 : role === 'supervisor' ? 700000 : 650000,
+      payslipComponents: [
+        {
+          id: `demo-comp-jabatan-${row.email}`,
+          name: 'Tunjangan Jabatan',
+          kind: 'earning',
+          basis: 'nominal',
+          amount: jabatanAmount,
+          scope: 'employee',
+        },
+        {
+          id: `demo-comp-makan-${row.email}`,
+          name: 'Tunjangan Makan & Transport',
+          kind: 'earning',
+          basis: 'nominal',
+          amount: makanAmount,
+          scope: 'employee',
+        },
+      ],
       leaveQuota: 12,
       gender: row.gender,
-      maritalStatus: married ? 'Menikah' : 'Belum Menikah',
-      childrenCount,
-      dependentsOthers: index % 2,
-      education: DEMO_EDUCATION[index % DEMO_EDUCATION.length],
+      maritalStatus: row.maritalStatus,
+      childrenCount: row.childrenCount,
+      dependentsOthers: row.dependentsOthers ?? 0,
+      education: row.education ?? DEMO_EDUCATION[index % DEMO_EDUCATION.length],
+      workRegion: DEMO_WORK_REGIONS[index % DEMO_WORK_REGIONS.length],
+      projectName: DEMO_PROJECTS[row.division],
       bankName: DEMO_BANKS[index % DEMO_BANKS.length],
       bankAccountName: row.name.toUpperCase(),
-      bankAccountNumber: String(1000000000 + index * 1234567),
-      ktpNumber: `3174${pad(400000000 + index * 1234567, 12)}`,
-      kkNumber: `3174${pad(500000000 + index * 7654321, 12)}`,
-      npwpNumber: index % 2 === 0 ? '' : `09${pad(1234567890123 + index * 131, 13)}`,
-      phone: `0812${pad(34567890 + index * 137, 8)}`,
-      address: `Jl. Merdeka No. ${index + 1}, Jakarta Pusat`,
+      bankAccountNumber: String(2000000000 + index * 1357913),
+      ktpNumber: `3175${pad(600000000 + index * 1472583, 12)}`,
+      kkNumber: `3175${pad(700000000 + index * 9638527, 12)}`,
+      npwpNumber: index % 5 === 0 ? '' : `08${pad(2234567890123 + index * 211, 13)}`,
+      phone: `0813${pad(45678901 + index * 193, 8)}`,
+      address: `${DEMO_STREETS[index % DEMO_STREETS.length]} ${index + 10}, ${DEMO_WORK_REGIONS[index % DEMO_WORK_REGIONS.length]}`,
       birthPlace: DEMO_BIRTH_PLACES[index % DEMO_BIRTH_PLACES.length],
-      birthDate: `${1975 + (index % 25)}-${pad(1 + (index % 12), 2)}-${pad(1 + (index % 27), 2)}`,
+      birthDate: `${1978 + (index % 23)}-${pad(1 + (index % 12), 2)}-${pad(1 + (index % 27), 2)}`,
       motherName: DEMO_MOTHERS[index % DEMO_MOTHERS.length],
+      emergencyContactName: `${firstName} (Keluarga)`,
+      emergencyContactPhone: `0852${pad(11223344 + index * 179, 8)}`,
     };
   });
 }
@@ -239,5 +971,3 @@ export const DEMO_ROLE_LABELS: Record<DemoRole, string> = {
   supervisor: 'Supervisor',
   employee: 'Karyawan',
 };
-
-

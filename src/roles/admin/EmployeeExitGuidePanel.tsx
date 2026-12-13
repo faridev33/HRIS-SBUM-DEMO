@@ -9,6 +9,7 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
+import { PayoutStatusGuide } from '../../shared/PayoutStatusGuide';
 import type { HrdSubTab } from './HrdView';
 
 interface EmployeeExitGuidePanelProps {
@@ -53,7 +54,7 @@ const PATHS = [
     ],
     keeps: [
       'Wajib dilanjutkan manual: setelah hari kerja terakhir, tekan "Nonaktifkan" pada karyawan tersebut.',
-      'Payroll: status pencairan terakhir diatur lewat Invoice Klien (Aktifkan (Cairkan), Resign — Dicairkan, Resign — Hold, Batal Join). Tanggal resign tersimpan di konfigurasi payroll karyawan (kolom resign_date) dan dipakai pada tagihan; aplikasi web belum menyediakan kolom inputnya, jadi isikan lewat data payroll/Supabase bila diperlukan.',
+      'Payroll: status pencairan (Aktif, Resign — Dicairkan, Resign — Hold, Batal Join) dan Tanggal Resign diatur di Gaji & PPh 21 karyawan tersebut, bagian "Status Pencairan & Tanggal Resign" (bisa juga lewat dropdown di Invoice Klien).',
       'Arsipkan lewat tab Export Semua (dataset Exit Clearance & absensi) sebelum data dibersihkan.',
     ],
   },
@@ -125,8 +126,8 @@ const STEPS: Array<{ title: string; body: string; path?: string }> = [
   },
   {
     title: 'Tutup urusan gaji & arsipkan',
-    body: 'Tetapkan status pencairan (Resign — Dicairkan / Resign — Hold / Batal Join) di Invoice Klien, lalu unduh arsip Exit Clearance + absensi untuk berkas kepegawaian.',
-    path: 'Invoice Klien · Export Semua',
+    body: 'Buka Gaji & PPh 21 karyawan (dari tab Slip Gaji atau User Nonaktif) → Status Pencairan & Tanggal Resign, pilih Resign — Dicairkan / Resign — Hold / Batal Join, isi tanggal resign, lalu simpan. Setelah itu unduh arsip Exit Clearance + absensi.',
+    path: 'Slip Gaji · Export Semua',
   },
 ];
 
@@ -311,6 +312,9 @@ export function EmployeeExitGuidePanel({ onOpenSubTab }: EmployeeExitGuidePanelP
             </li>
           ))}
         </ol>
+        <div className="border-t border-slate-100 pt-3">
+          <PayoutStatusGuide />
+        </div>
       </section>
 
       {/* Catatan teknis & teks yang dilihat karyawan */}

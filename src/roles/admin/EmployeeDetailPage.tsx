@@ -14,9 +14,11 @@ import {
   UserX,
   Users,
   XCircle,
+  ZoomIn,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
+import { ImageZoomModal } from '../../shared/ImageZoomModal';
 import { R2Image } from '../../shared/R2Image';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
@@ -95,8 +97,6 @@ interface DetailForm {
   phone: string;
   address: string;
   baseSalary: string;
-  positionAllowance: string;
-  mealTransportAllowance: string;
 }
 
 /** Penanda operasi kepegawaian yang tersimpan langsung (menonaktifkan kontrolnya saat berjalan). */
@@ -134,8 +134,6 @@ function initialForm(employee: Employee): DetailForm {
     phone: employee.phone,
     address: employee.address,
     baseSalary: String(employee.baseSalary ?? 0),
-    positionAllowance: String(employee.positionAllowance ?? 0),
-    mealTransportAllowance: String(employee.mealTransportAllowance ?? 0),
   };
 }
 
@@ -165,7 +163,7 @@ function readImageFile(file: File): Promise<string> {
 }
 
 const inputClass =
-  'w-full h-10 rounded-xl border border-slate-300 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none';
+  'w-full h-10 rounded-xl border border-slate-300 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed';
 const selectClass = `${inputClass} font-semibold`;
 
 function Field({
@@ -258,6 +256,8 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
     ktp: '',
     kk: '',
   });
+  /** Gambar dokumen yang sedang dibuka di viewer zoom layar penuh. */
+  const [zoomPreview, setZoomPreview] = useState<{ title: string; url: string } | null>(null);
   const [resetResult, setResetResult] = useState<{
     email: string;
     emailSent: boolean;
@@ -404,6 +404,15 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
       onShowToast('Akun Anda sendiri tidak bisa dinonaktifkan.');
       return;
     }
+    if (
+      !window.confirm(
+        employee.active
+          ? `Nonaktifkan ${employee.name}? Login & presensi langsung diblokir.`
+          : `Aktifkan kembali ${employee.name}?`
+      )
+    ) {
+      return;
+    }
     const nextState = !employee.active;
     void applyNow('active', async () => {
       const res = await toggleEmployeeActive(employee.uid, nextState);
@@ -512,6 +521,16 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
     if (busyImage) return;
     setBusyImage(target);
     try {
+      const labelDokumen =
+        target === 'photo' ? 'foto profil' : target === 'ktp' ? 'scan KTP' : 'scan KK';
+      if (
+        !window.confirm(
+          `Hapus ${labelDokumen} ${employee.name}? Dokumen yang dihapus tidak bisa dikembalikan; KTP/KK harus diunggah & divalidasi ulang sebelum presensi bisa dipakai.`
+        )
+      ) {
+        setBusyImage(null);
+        return;
+      }
       if (target === 'photo') {
         await updateEmployeeProfile(employee.uid, { photoUrl: '' });
         onShowToast('Foto profil dihapus.');
@@ -628,15 +647,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
       return Number.isFinite(n) ? Math.min(max, Math.max(0, n)) : 0;
     };
     const nextBase = parseMoney(form.baseSalary, 500_000_000);
-    const nextPositionAllowance = parseMoney(form.positionAllowance, 200_000_000);
-    const nextMealAllowance = parseMoney(form.mealTransportAllowance, 100_000_000);
     if (nextBase !== employee.baseSalary) next.baseSalary = nextBase;
-    if (nextPositionAllowance !== employee.positionAllowance) {
-      next.positionAllowance = nextPositionAllowance;
-    }
-    if (nextMealAllowance !== employee.mealTransportAllowance) {
-      next.mealTransportAllowance = nextMealAllowance;
-    }
     if (Object.keys(next).length === 0) {
       onShowToast('Tidak ada perubahan data untuk disimpan.');
       return;
@@ -700,11 +711,23 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
           </div>
         </div>
         {current ? (
-          <R2Image
-            src={current}
-            alt={title}
-            className="w-full h-40 object-contain rounded-lg bg-white border border-slate-200"
-          />
+          <button
+            type="button"
+            onClick={() => setZoomPreview({ title: `${title} — ${employee.name}`, url: current })}
+            title={`Perbesar ${title}`}
+            aria-label={`Perbesar ${title}`}
+            className="group/img relative block w-full cursor-zoom-in rounded-lg"
+          >
+            <R2Image
+              src={current}
+              alt={title}
+              className="w-full h-40 object-contain rounded-lg bg-white border border-slate-200 group-hover/img:border-[#0B2453]"
+            />
+            <span className="pointer-events-none absolute bottom-2 right-2 h-7 px-2.5 rounded-lg bg-[#0B2453]/85 group-hover/img:bg-[#0B2453] text-white text-[11px] font-bold inline-flex items-center gap-1">
+              <ZoomIn className="w-3.5 h-3.5" />
+              <span>Perbesar</span>
+            </span>
+          </button>
         ) : (
           <div className="w-full h-24 rounded-lg border border-dashed border-slate-300 bg-white text-[11px] text-slate-400 flex items-center justify-center gap-1.5">
             <ImagePlus className="w-4 h-4" />
@@ -1139,6 +1162,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
               >
                 <select
                   id="detail-ptkp"
+                  disabled={!isHrdActor}
                   value={form.ptkpStatus}
                   onChange={(e) => setValue('ptkpStatus', e.target.value)}
                   className={selectClass}
@@ -1182,6 +1206,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
               >
                 <select
                   id="detail-tax-status"
+                  disabled={!isHrdActor}
                   value={form.taxEmploymentStatus}
                   onChange={(e) => setValue('taxEmploymentStatus', e.target.value)}
                   className={selectClass}
@@ -1194,6 +1219,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
               <Field id="detail-npwp" label="NPWP" hint="15 atau 16 digit angka.">
                 <input
                   id="detail-npwp"
+                  disabled={!isHrdActor}
                   type="text"
                   inputMode="numeric"
                   maxLength={16}
@@ -1247,6 +1273,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
               <Field id="detail-marital" label="Status Pernikahan">
                 <select
                   id="detail-marital"
+                  disabled={!isHrdActor}
                   value={form.maritalStatus}
                   onChange={(e) => setValue('maritalStatus', e.target.value)}
                   className={selectClass}
@@ -1262,6 +1289,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
               <Field id="detail-children" label="Jumlah Anak" hint="0 sampai 20. Kosongkan bila belum diisi HRD.">
                 <input
                   id="detail-children"
+                  disabled={!isHrdActor}
                   type="number"
                   min={0}
                   max={20}
@@ -1301,6 +1329,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
               <Field id="detail-bank" label="Bank">
                 <input
                   id="detail-bank"
+                  disabled={!isHrdActor}
                   type="text"
                   maxLength={60}
                   list="detail-bank-options"
@@ -1318,6 +1347,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
               <Field id="detail-account" label="Nomor Rekening">
                 <input
                   id="detail-account"
+                  disabled={!isHrdActor}
                   type="text"
                   inputMode="numeric"
                   maxLength={30}
@@ -1331,6 +1361,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
               <Field id="detail-account-name" label="Atas Nama">
                 <input
                   id="detail-account-name"
+                  disabled={!isHrdActor}
                   type="text"
                   maxLength={100}
                   value={form.bankAccountName}
@@ -1368,7 +1399,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
 
           {isHrdActor && (
             <Section title="Kompensasi & Slip Gaji" hint="Disimpan lewat tombol Simpan Data">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 gap-3">
                 <Field
                   id="detail-base-salary"
                   label="Gaji Pokok (Rp)"
@@ -1381,40 +1412,6 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
                     value={formatThousands(form.baseSalary)}
                     onChange={(e) =>
                       setValue('baseSalary', e.target.value.replace(/[^0-9]/g, ''))
-                    }
-                    className={`${inputClass} font-mono font-bold`}
-                  />
-                </Field>
-                <Field
-                  id="detail-position-allowance"
-                  label="Tunjangan Jabatan (Rp)"
-                  hint={formatRupiah(Number(form.positionAllowance.replace(/[^0-9]/g, '') || 0))}
-                >
-                  <input
-                    id="detail-position-allowance"
-                    type="text"
-                    inputMode="numeric"
-                    value={formatThousands(form.positionAllowance)}
-                    onChange={(e) =>
-                      setValue('positionAllowance', e.target.value.replace(/[^0-9]/g, ''))
-                    }
-                    className={`${inputClass} font-mono font-bold`}
-                  />
-                </Field>
-                <Field
-                  id="detail-meal-allowance"
-                  label="Tunjangan Makan & Transport (Rp)"
-                  hint={formatRupiah(
-                    Number(form.mealTransportAllowance.replace(/[^0-9]/g, '') || 0)
-                  )}
-                >
-                  <input
-                    id="detail-meal-allowance"
-                    type="text"
-                    inputMode="numeric"
-                    value={formatThousands(form.mealTransportAllowance)}
-                    onChange={(e) =>
-                      setValue('mealTransportAllowance', e.target.value.replace(/[^0-9]/g, ''))
                     }
                     className={`${inputClass} font-mono font-bold`}
                   />
@@ -1605,6 +1602,14 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
           </button>
         </div>
       </div>
+      {zoomPreview && (
+        <ImageZoomModal
+          src={zoomPreview.url}
+          title={zoomPreview.title}
+          alt={zoomPreview.title}
+          onClose={() => setZoomPreview(null)}
+        />
+      )}
       <DeleteEmployeeModal
         employee={confirmDeleteOpen ? employee : null}
         busy={deleting}

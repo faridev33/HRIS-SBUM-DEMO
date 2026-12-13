@@ -17,7 +17,7 @@ interface JwtPayload {
 }
 
 const VALID_KEY_PATTERN =
-  /^(profiles|documents|attendance|todos|leaves)\/[a-zA-Z0-9_-]{1,128}\/[a-zA-Z0-9._-]{1,160}$/;
+  /^(profiles|documents|attendance|todos|leaves|payroll)\/[a-zA-Z0-9_-]{1,128}\/[a-zA-Z0-9._-]{1,160}$/;
 const MAX_PERMANENT_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MiB (Foto Profil, Foto KTP, Foto KK)
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MiB (Presensi, Tugas, Izin)
 
@@ -270,7 +270,12 @@ async function verifySupabaseToken(token: string, env: Env): Promise<JwtPayload 
   return verifyViaSupabaseAuthApi(token, env);
 }
 
-async function isHrdOrSupervisor(callerUid: string, targetUid: string, env: Env): Promise<boolean> {
+async function isHrdOrSupervisor(
+  callerUid: string,
+  targetUid: string,
+  env: Env,
+  allowSupervisor = true
+): Promise<boolean> {
   if (!env.SUPABASE_SERVICE_ROLE_KEY) return false;
   const [empRes, grantRes] = await Promise.all([
     fetch(
@@ -310,7 +315,11 @@ async function isHrdOrSupervisor(callerUid: string, targetUid: string, env: Env)
   if (caller.role === 'hrd' && caller.divisions?.name === 'HRD') return true;
 
   const target = rows.find((r) => r.uid === targetUid);
-  return caller.role === 'supervisor' && target?.supervisor_uid === callerUid;
+  return (
+    allowSupervisor &&
+    caller.role === 'supervisor' &&
+    target?.supervisor_uid === callerUid
+  );
 }
 
 export default {
@@ -389,7 +398,8 @@ export default {
 
       const pathOwnerUid = key.split('/')[1];
       if (!isBootstrap && pathOwnerUid !== callerUid) {
-        const allowed = await isHrdOrSupervisor(callerUid, pathOwnerUid, env);
+        // Bukti transfer gaji hanya boleh diunggah HRD, bukan supervisor.
+        const allowed = await isHrdOrSupervisor(callerUid, pathOwnerUid, env, folder !== 'payroll');
         if (!allowed) return json({ error: 'Tidak diizinkan mengunggah ke folder pengguna lain.' }, 403, cors);
       }
 
@@ -408,7 +418,13 @@ export default {
 
       const pathOwnerUid = key.split('/')[1];
       if (!isBootstrap && pathOwnerUid !== callerUid) {
-        const allowed = await isHrdOrSupervisor(callerUid, pathOwnerUid, env);
+        // Bukti transfer gaji hanya boleh dibaca HRD, bukan supervisor.
+        const allowed = await isHrdOrSupervisor(
+          callerUid,
+          pathOwnerUid,
+          env,
+          key.split('/')[0] !== 'payroll'
+        );
         if (!allowed) return json({ error: 'Akses file ditolak.' }, 403, cors);
       }
 
@@ -440,7 +456,13 @@ export default {
 
       const pathOwnerUid = key.split('/')[1];
       if (!isBootstrap && pathOwnerUid !== callerUid) {
-        const allowed = await isHrdOrSupervisor(callerUid, pathOwnerUid, env);
+        // Bukti transfer gaji hanya boleh dihapus HRD, bukan supervisor.
+        const allowed = await isHrdOrSupervisor(
+          callerUid,
+          pathOwnerUid,
+          env,
+          key.split('/')[0] !== 'payroll'
+        );
         if (!allowed) return json({ error: 'Tidak diizinkan menghapus file ini.' }, 403, cors);
       }
 

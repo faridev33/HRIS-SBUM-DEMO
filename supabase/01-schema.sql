@@ -86,8 +86,6 @@ CREATE TABLE employees (
     contract_signed          BOOLEAN NOT NULL DEFAULT FALSE,
     contract_signed_at       TIMESTAMPTZ,
     base_salary              NUMERIC(15, 2) NOT NULL DEFAULT 0 CHECK (base_salary >= 0),
-    position_allowance       NUMERIC(15, 2) NOT NULL DEFAULT 0 CHECK (position_allowance >= 0),
-    meal_transport_allowance NUMERIC(15, 2) NOT NULL DEFAULT 0 CHECK (meal_transport_allowance >= 0),
     leave_quota              INTEGER NOT NULL DEFAULT 12 CHECK (leave_quota >= 0),
     photo_url                TEXT NOT NULL DEFAULT '',
     is_active                BOOLEAN NOT NULL DEFAULT TRUE,
@@ -456,6 +454,43 @@ CREATE TABLE employee_period_incomes (
     updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Bukti transfer gaji per karyawan per periode. Satu baris = sudah ditransfer;
+-- tidak ada baris = belum. Nominal & rekening disnapshot saat HRD menandai.
+CREATE TABLE payroll_payouts (
+    id                  VARCHAR(64) PRIMARY KEY,
+    employee_uid        VARCHAR(128) NOT NULL REFERENCES employees(uid) ON DELETE CASCADE,
+    period_key          CHAR(7) NOT NULL, -- YYYY-MM
+    amount              NUMERIC(15, 2) NOT NULL CHECK (amount >= 0),
+    bank_name           VARCHAR(60) NOT NULL DEFAULT '',
+    bank_account_number VARCHAR(30) NOT NULL DEFAULT '' CHECK (bank_account_number ~ '^[0-9]*$'),
+    bank_account_name   VARCHAR(100) NOT NULL DEFAULT '',
+    paid_date           DATE NOT NULL,
+    transfer_ref        VARCHAR(80) NOT NULL DEFAULT '',
+    proof_url           TEXT NOT NULL DEFAULT '',
+    note                VARCHAR(300) NOT NULL DEFAULT '',
+    recorded_by         VARCHAR(128) NOT NULL DEFAULT '',
+    recorded_by_uid     VARCHAR(128) NOT NULL DEFAULT '',
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_payroll_payout_emp_period UNIQUE (employee_uid, period_key),
+    CONSTRAINT chk_payroll_payout_period CHECK (period_key ~ '^\d{4}-(0[1-9]|1[0-2])$')
+);
+
+-- Jejak audit bukti transfer: siapa mencatat, mengubah, atau menghapus.
+-- Sengaja tanpa FK agar riwayat tetap ada setelah payout/karyawan dihapus.
+CREATE TABLE payroll_payout_audit (
+    id                  BIGSERIAL PRIMARY KEY,
+    payout_id           VARCHAR(64) NOT NULL,
+    employee_uid        VARCHAR(128) NOT NULL,
+    period_key          CHAR(7) NOT NULL,
+    action              VARCHAR(8) NOT NULL CHECK (action IN ('INSERT', 'UPDATE', 'DELETE')),
+    actor_uid           VARCHAR(128) NOT NULL DEFAULT '',
+    actor_name          VARCHAR(128) NOT NULL DEFAULT '',
+    old_row             JSONB,
+    new_row             JSONB,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE invoice_settings (
     id                          INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
     vendor_name                 VARCHAR(120) NOT NULL,
@@ -483,6 +518,9 @@ CREATE TABLE invoice_settings (
     employer_bpjs_kes_rate      NUMERIC(6, 4) NOT NULL DEFAULT 0.0400,
     employer_bpjs_tk_rate       NUMERIC(6, 4) NOT NULL DEFAULT 0.0624,
     include_bpu_in_main_invoice BOOLEAN NOT NULL DEFAULT TRUE,
+    -- Nota tambahan per periode invoice (key YYYY-MM): baris non-payroll mis. peminjaman
+    -- seragam oleh perusahaan klien + catatan bebas. Bentuk: {"2026-11": {"charges": [...], "note": ""}}
+    period_extras               JSONB NOT NULL DEFAULT '{}'::jsonb,
     updated_at                  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -497,11 +535,9 @@ CREATE TABLE payslips (
     work_days_target          INTEGER NOT NULL,
     attendance_days           INTEGER NOT NULL,
     base_salary               NUMERIC(15, 2) NOT NULL,
-    position_allowance        NUMERIC(15, 2) NOT NULL,
-    meal_transport_allowance  NUMERIC(15, 2) NOT NULL,
     earned_base_pay           NUMERIC(15, 2) NOT NULL,
-    earned_position_allowance NUMERIC(15, 2) NOT NULL,
-    earned_meal_allowance     NUMERIC(15, 2) NOT NULL,
+    -- Total komponen earning (payslip_components) yang berlaku pada periode slip.
+    allowance_total           NUMERIC(15, 2) NOT NULL DEFAULT 0,
     overtime_hours            NUMERIC(6, 2) NOT NULL DEFAULT 0,
     overtime_pay              NUMERIC(15, 2) NOT NULL DEFAULT 0,
     gross_pay                 NUMERIC(15, 2) NOT NULL,
@@ -557,6 +593,8 @@ CREATE INDEX idx_swaps_target             ON shift_swap_requests(target_uid, pee
 CREATE INDEX idx_todos_assigned_to        ON todo_tasks(assigned_to_uid, status, due_date);
 CREATE INDEX idx_payslips_period          ON payslips(period_key);
 CREATE INDEX idx_period_incomes_emp_period ON employee_period_incomes(employee_uid, period_key);
+CREATE INDEX idx_payroll_payouts_period   ON payroll_payouts(period_key);
+CREATE INDEX idx_payroll_payout_audit_emp ON payroll_payout_audit(employee_uid, period_key, created_at DESC);
 
 -- =============================================================================
 -- 7. TRIGGER AUTO-UPDATE KOLOM updated_at
@@ -569,6 +607,71 @@ BEGIN
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
+
+-- `recorded_by` tidak boleh dipercaya dari client. Trigger mengisinya dari sesi
+-- login; nama hanya pelengkap untuk tampilan/ekspor.
+CREATE OR REPLACE FUNCTION set_payroll_payout_recorded_by()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_uid TEXT := auth.uid()::text;
+    v_name TEXT;
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        SELECT e.name INTO v_name FROM public.employees e WHERE e.uid = v_uid;
+        NEW.recorded_by_uid := COALESCE(v_uid, '');
+        NEW.recorded_by := COALESCE(v_name, '');
+    ELSIF OLD.recorded_by_uid = '' THEN
+        SELECT e.name INTO v_name FROM public.employees e WHERE e.uid = v_uid;
+        NEW.recorded_by_uid := COALESCE(v_uid, '');
+        NEW.recorded_by := COALESCE(v_name, '');
+    ELSE
+        NEW.recorded_by_uid := OLD.recorded_by_uid;
+        NEW.recorded_by := OLD.recorded_by;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION log_payroll_payout_audit()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_uid TEXT := auth.uid()::text;
+    v_name TEXT;
+BEGIN
+    SELECT e.name INTO v_name FROM public.employees e WHERE e.uid = v_uid;
+    INSERT INTO public.payroll_payout_audit (
+        payout_id, employee_uid, period_key, action, actor_uid, actor_name, old_row, new_row
+    ) VALUES (
+        COALESCE(NEW.id, OLD.id),
+        COALESCE(NEW.employee_uid, OLD.employee_uid),
+        COALESCE(NEW.period_key, OLD.period_key),
+        TG_OP,
+        COALESCE(v_uid, ''),
+        COALESCE(v_name, ''),
+        CASE WHEN TG_OP IN ('UPDATE', 'DELETE') THEN to_jsonb(OLD) END,
+        CASE WHEN TG_OP IN ('INSERT', 'UPDATE') THEN to_jsonb(NEW) END
+    );
+    RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_payroll_payouts_recorded_by ON payroll_payouts;
+CREATE TRIGGER trg_payroll_payouts_recorded_by
+    BEFORE INSERT OR UPDATE ON payroll_payouts
+    FOR EACH ROW EXECUTE FUNCTION set_payroll_payout_recorded_by();
+
+DROP TRIGGER IF EXISTS trg_payroll_payouts_audit ON payroll_payouts;
+CREATE TRIGGER trg_payroll_payouts_audit
+    AFTER INSERT OR UPDATE OR DELETE ON payroll_payouts
+    FOR EACH ROW EXECUTE FUNCTION log_payroll_payout_audit();
 
 DO $$
 DECLARE
@@ -595,6 +698,7 @@ BEGIN
         'payslip_components',
         'user_payroll_configs',
         'employee_period_incomes',
+        'payroll_payouts',
         'invoice_settings'
     ]
     LOOP

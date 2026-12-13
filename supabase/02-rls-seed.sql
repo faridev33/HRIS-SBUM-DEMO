@@ -91,6 +91,7 @@ ALTER TABLE invoice_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE payslips ENABLE ROW LEVEL SECURITY;
 ALTER TABLE payslip_line_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE employee_period_incomes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE payroll_payouts ENABLE ROW LEVEL SECURITY;
 
 -- =============================================================================
 -- 4. HELPER FUNCTIONS RBAC (PADANAN firestore.rules)
@@ -386,10 +387,25 @@ CREATE POLICY "employee_contracts_admin_write" ON employee_contracts FOR ALL USI
 -- =============================================================================
 
 -- schedules
+-- CATATAN KINERJA: policy ini dievaluasi per baris saat SELECT. Memakai
+-- public.is_supervisor_of(employee_uid) berarti SATU panggilan fungsi
+-- SECURITY DEFINER per baris; dengan ±12 ribu baris jadwal, query biasa
+-- aplikasi (.order('id').range(0,999)) melewati statement timeout 8 detik dan
+-- gagal HTTP 500 untuk supervisor/karyawan. Karena itu bagian yang tidak
+-- bergantung baris dibungkus subquery skalar (dievaluasi sekali sebagai
+-- InitPlan) dan bagian yang bergantung baris memakai IN (subquery).
 CREATE POLICY "schedules_select" ON schedules FOR SELECT USING (
-  public.is_admin()
-  OR (public.is_active_employee() AND employee_uid = auth.uid()::text)
-  OR public.is_supervisor_of(employee_uid)
+  (SELECT public.is_admin())
+  OR ((SELECT public.is_active_employee()) AND employee_uid = auth.uid()::text)
+  OR (
+    (SELECT public.is_active_employee())
+    AND employee_uid IN (
+      SELECT e.uid
+      FROM public.employees e
+      JOIN public.employees sup ON sup.uid = auth.uid()::text
+      WHERE sup.role = 'supervisor' AND sup.is_active = TRUE AND e.supervisor_uid = sup.uid
+    )
+  )
 );
 CREATE POLICY "schedules_supervisor_insert" ON schedules FOR INSERT WITH CHECK (
   public.is_admin() OR public.is_supervisor_of(employee_uid)
@@ -404,10 +420,22 @@ CREATE POLICY "schedules_admin_delete" ON schedules FOR DELETE USING (
 );
 
 -- attendance_records
+-- CATATAN KINERJA: sama seperti schedules_select. is_supervisor_of() dipanggil
+-- per baris presensi (±12 ribu baris) sehingga query presensi supervisor/
+-- karyawan melewati timeout 8 detik. Subquery skalar = InitPlan (sekali), IN
+-- (subquery) = hashed subplan (sekali), sisa perbandingan per baris jadi murah.
 CREATE POLICY "attendance_select" ON attendance_records FOR SELECT USING (
-  public.is_admin()
-  OR (public.is_active_employee() AND employee_uid = auth.uid()::text)
-  OR public.is_supervisor_of(employee_uid)
+  (SELECT public.is_admin())
+  OR ((SELECT public.is_active_employee()) AND employee_uid = auth.uid()::text)
+  OR (
+    (SELECT public.is_active_employee())
+    AND employee_uid IN (
+      SELECT e.uid
+      FROM public.employees e
+      JOIN public.employees sup ON sup.uid = auth.uid()::text
+      WHERE sup.role = 'supervisor' AND sup.is_active = TRUE AND e.supervisor_uid = sup.uid
+    )
+  )
 );
 CREATE POLICY "attendance_insert_own" ON attendance_records FOR INSERT WITH CHECK (
   public.is_admin() OR (public.is_active_employee() AND employee_uid = auth.uid()::text)
@@ -581,6 +609,20 @@ CREATE POLICY "period_incomes_read_own" ON employee_period_incomes FOR SELECT US
   public.is_active_employee() AND employee_uid = auth.uid()::text
 );
 
+-- payroll_payouts (bukti transfer bulanan): HRD kelola, karyawan lihat miliknya.
+CREATE POLICY "payroll_payouts_admin" ON payroll_payouts FOR ALL USING (
+  public.is_admin()
+) WITH CHECK (public.is_admin());
+CREATE POLICY "payroll_payouts_read_own" ON payroll_payouts FOR SELECT USING (
+  public.is_active_employee() AND employee_uid = auth.uid()::text
+);
+
+-- payroll_payout_audit (riwayat pencatatan/perubahan/penghapusan): HRD saja.
+ALTER TABLE payroll_payout_audit ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "payroll_payout_audit_admin" ON payroll_payout_audit FOR SELECT USING (
+  public.is_admin()
+);
+
 -- invoice_settings (khusus HRD)
 CREATE POLICY "invoice_settings_admin" ON invoice_settings FOR ALL USING (
   public.is_admin()
@@ -645,5 +687,11 @@ BEGIN
     WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'employee_period_incomes'
   ) THEN
     ALTER PUBLICATION supabase_realtime ADD TABLE public.employee_period_incomes;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'payroll_payouts'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.payroll_payouts;
   END IF;
 END $$;

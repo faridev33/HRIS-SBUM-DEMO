@@ -664,7 +664,8 @@ export function buildPayrollRecapExcel(
   settings: PayrollSettings = DEFAULT_PAYROLL_SETTINGS,
   userConfigs: Record<string, UserPayrollConfig> = {},
   periodIncomes: EmployeePeriodIncome[] = [],
-  payouts: PayrollPayout[] = []
+  payouts: PayrollPayout[] = [],
+  leaves: LeaveRequest[] = []
 ): string {
   const payoutByUid = new Map(
     payouts
@@ -715,7 +716,8 @@ export function buildPayrollRecapExcel(
           components,
           settings,
           cfg,
-          periodIncomes
+          periodIncomes,
+          leaves
         );
         return [
           slip.periodLabel,
@@ -991,7 +993,8 @@ export function buildExcelWorkbookXml(data: FullExportDataset): string {
       data.payslipComponents ?? [],
       data.payrollSettings ?? DEFAULT_PAYROLL_SETTINGS,
       data.userPayrollConfigs?.[emp.uid],
-      data.periodIncomes ?? []
+      data.periodIncomes ?? [],
+      data.leaves
     );
     return [
       slip.periodLabel,
@@ -1188,7 +1191,8 @@ export function buildFullJsonExport(data: FullExportDataset): string {
       data.payslipComponents ?? [],
       data.payrollSettings ?? DEFAULT_PAYROLL_SETTINGS,
       data.userPayrollConfigs?.[emp.uid],
-      data.periodIncomes ?? []
+      data.periodIncomes ?? [],
+      data.leaves
     ),
   }));
 
