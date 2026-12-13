@@ -220,7 +220,7 @@ Tanpa migrasi itu, unggahan dokumen pendukung ditolak database (`23514 violates 
 
 Catatan: impor bersifat **menambah** (bukan memperbarui). Email yang sudah terdaftar otomatis dilewati sehingga aman mengunggah berkas yang sama dua kali.
 
-**Input karyawan lewat chat** — tulis `Nama | email | Divisi | Jabatan` (satu baris per karyawan, boleh banyak baris); asisten menyiapkan **kartu konfirmasi** berisi status tiap baris, dan akun baru dibuat hanya setelah HRD menekan **Buat N akun** (memakai Edge Function `provision-employee`, kata sandi awal 12 karakter dibuat otomatis dan ditampilkan). Model juga boleh mengusulkan sendiri lewat blok JSON `create_employees`, tetapi tetap tidak pernah menulis ke database tanpa konfirmasi — baris yang datanya kurang (mis. divisi kosong) ditandai merah beserta alasannya.
+**Input karyawan lewat chat** — dua cara. (1) Tulis **"buatkan user"**: asisten bertanya *dia siapa, apakah HRD/Admin atau karyawan divisi lain (divisi apa)*, lalu menampilkan formulir data wajib (nama lengkap, email, divisi, jabatan, peran) yang langsung berubah menjadi kartu konfirmasi. (2) Kirim format cepat `Nama | email | Divisi | Jabatan` (satu baris per karyawan, boleh banyak baris) untuk langsung ke kartu konfirmasi. Akun baru dibuat hanya setelah HRD menekan **Buat N akun** (Edge Function `provision-employee`, kata sandi awal 12 karakter dibuat otomatis dan ditampilkan). Model juga boleh mengusulkan sendiri lewat blok JSON `create_employees`, tetapi tetap tidak pernah menulis ke database tanpa konfirmasi — baris yang datanya kurang (mis. divisi kosong) ditandai merah beserta alasannya.
 
 ## Akun Demo
 

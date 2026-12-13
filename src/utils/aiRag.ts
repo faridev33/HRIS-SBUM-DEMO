@@ -35,7 +35,11 @@ export interface ChatMessageAction {
   kind: 'create_employees';
   /** Nilai mentah per calon karyawan (divalidasi ulang saat kartu dirender). */
   drafts: Array<Record<string, unknown>>;
-  state: 'pending' | 'done' | 'cancelled';
+  /**
+   * `collecting` = formulir singkat ditampilkan karena HRD minta "buatkan user"
+   * tanpa menyebut data wajibnya; `pending` = menunggu tombol konfirmasi.
+   */
+  state: 'collecting' | 'pending' | 'done' | 'cancelled';
   results?: ChatMessageActionResult[];
 }
 
@@ -340,9 +344,12 @@ function parseStoredAction(raw: unknown): { action?: ChatMessageAction } | null 
   const drafts = candidate.drafts.filter(
     (draft): draft is Record<string, unknown> => !!draft && typeof draft === 'object'
   );
-  if (drafts.length === 0) return null;
   const state =
-    candidate.state === 'done' || candidate.state === 'cancelled' ? candidate.state : 'pending';
+    candidate.state === 'done' || candidate.state === 'cancelled' || candidate.state === 'collecting'
+      ? candidate.state
+      : 'pending';
+  // Formulir pengumpulan data boleh tanpa draft; kartu konfirmasi wajib punya draft.
+  if (drafts.length === 0 && state !== 'collecting') return null;
   const results = Array.isArray(candidate.results)
     ? candidate.results
         .filter(

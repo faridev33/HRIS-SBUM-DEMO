@@ -138,6 +138,63 @@ test('buildSessionTitle memotong judul panjang', () => {
   assert.match(long, /…$/);
 });
 
+test('aksi chat (kartu buat akun) ikut tersimpan dan terbaca kembali', () => {
+  const store = memStore();
+  const session = createChatSession('Buatkan user baru');
+  const withAction = {
+    ...session,
+    messages: [
+      {
+        id: 'msg-1',
+        role: 'assistant' as const,
+        content: 'Baik, isi formulir berikut.',
+        createdAt: session.createdAt,
+        action: { kind: 'create_employees' as const, drafts: [], state: 'collecting' as const },
+      },
+      {
+        id: 'msg-2',
+        role: 'assistant' as const,
+        content: 'Usulan siap.',
+        createdAt: session.createdAt,
+        action: {
+          kind: 'create_employees' as const,
+          drafts: [{ name: 'Budi', email: 'budi@sbm.local', division: 'Operasional', position: 'Staf' }],
+          state: 'done' as const,
+          results: [{ name: 'Budi', ok: true, message: 'Akun dibuat. Kata sandi awal: Rahasia12345' }],
+        },
+      },
+    ],
+  };
+  saveChatSessions([withAction], store);
+  const loaded = loadChatSessions(store);
+  assert.equal(loaded.length, 1);
+  assert.equal(loaded[0].messages[0].action?.state, 'collecting');
+  assert.deepEqual(loaded[0].messages[0].action?.drafts, []);
+  assert.equal(loaded[0].messages[1].action?.state, 'done');
+  assert.equal(loaded[0].messages[1].action?.results?.[0].message, 'Akun dibuat. Kata sandi awal: Rahasia12345');
+
+  // aksi rusak tidak boleh menghilangkan pesannya
+  store.setItem(
+    CHAT_STORAGE_KEY,
+    JSON.stringify([
+      {
+        id: 'sesi-x',
+        title: 'Rusak',
+        createdAt: session.createdAt,
+        updatedAt: session.createdAt,
+        messages: [
+          { id: 'm1', role: 'assistant', content: 'halo', createdAt: session.createdAt, action: { kind: 'lain' } },
+          { id: 'm2', role: 'assistant', content: 'hai', createdAt: session.createdAt, action: { kind: 'create_employees', drafts: [], state: 'pending' } },
+        ],
+      },
+    ])
+  );
+  const cleaned = loadChatSessions(store);
+  assert.equal(cleaned[0].messages.length, 2);
+  assert.equal(cleaned[0].messages[0].action, undefined);
+  assert.equal(cleaned[0].messages[1].action, undefined, 'pending tanpa draft dibuang');
+});
+
 test('trimSessions mengurutkan terbaru di depan dan membatasi jumlah sesi', () => {
   const sessions = [
     sessionWith('lama', '2026-01-01T00:00:00.000Z', [['user', 'a']]),

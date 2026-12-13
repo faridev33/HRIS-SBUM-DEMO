@@ -53,13 +53,6 @@ interface AiAssistantViewProps {
 
 type SubTab = 'chat' | 'histori';
 
-const QUICK_PROMPTS = [
-  'Ringkas data kepegawaian hari ini',
-  'Karyawan divisi mana yang paling banyak terlambat bulan ini?',
-  'Apa yang perlu saya periksa sebelum menutup payroll bulan ini?',
-  'Jelaskan alur persetujuan cuti di aplikasi ini',
-];
-
 function wibDateString(date = new Date()): string {
   const wib = new Date(date.getTime() + 7 * 60 * 60 * 1000);
   return wib.toISOString().slice(0, 10);
@@ -209,29 +202,53 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
     );
     setRetrievalBadge({ query: text, chunks: retrieval.chunks });
 
-    // Format cepat yang diisi HRD sendiri: "Nama | email | Divisi | Jabatan".
-    // Deterministik, jadi tidak bergantung pada kemampuan instruksi model.
-    const quickDrafts = hasCreateEmployeeIntent(text) ? parseQuickEmployeeLines(text) : [];
-    if (quickDrafts.length > 0) {
-      const cardNow = new Date().toISOString();
-      const cardSession: ChatSession = {
+    // Niat membuat akun ditangani deterministik (tanpa memanggil model):
+    // - data lengkap  -> kartu konfirmasi
+    // - data kurang   -> formulir singkat yang menanyakan data wajib
+    if (hasCreateEmployeeIntent(text)) {
+      const intentNow = new Date().toISOString();
+      const quickDrafts = parseQuickEmployeeLines(text);
+      const validated = buildActionRows(quickDrafts, {
+        existingEmails: employees.map((employee) => employee.email),
+        divisions,
+        today: wibNow.isoDate,
+      });
+      const allReady =
+        validated.length > 0 && validated.every((row) => row.errors.length === 0);
+
+      const content = allReady
+        ? `Saya menangkap **${quickDrafts.length} calon karyawan** dari pesan Anda. ` +
+          'Periksa kartu di bawah, lalu tekan tombol untuk membuat akunnya.'
+        : [
+            'Baik, saya bantu buatkan akunnya. Supaya hak aksesnya tepat, saya perlu tahu dulu:',
+            '',
+            '1. **Dia siapa** — nama lengkap dan email kantornya?',
+            '2. **Dia HRD/Admin atau karyawan divisi lain?** Kalau HRD, divisinya HRD; kalau bukan, sebutkan divisinya.',
+            '3. **Jabatan** yang dipegang (mis. Staf Operasional).',
+            '',
+            'Isi formulir singkat di bawah — data wajibnya hanya **nama, email, divisi, dan jabatan**' +
+              (quickDrafts.length > 0 ? ' (yang sudah Anda sebutkan saya isikan lebih dulu).' : '.'),
+          ].join('\n');
+
+      const intentSession: ChatSession = {
         ...nextSession,
-        updatedAt: cardNow,
+        updatedAt: intentNow,
         messages: [
           ...nextSession.messages,
           {
             id: createId('msg'),
             role: 'assistant',
-            content:
-              `Saya menangkap **${quickDrafts.length} calon karyawan** dari pesan Anda. ` +
-              'Periksa kartu di bawah, lengkapi divisi/jabatan bila masih kosong, lalu tekan tombol ' +
-              'untuk membuat akunnya.',
-            createdAt: cardNow,
-            action: { kind: 'create_employees', drafts: quickDrafts, state: 'pending' },
+            content,
+            createdAt: intentNow,
+            action: {
+              kind: 'create_employees',
+              drafts: allReady ? quickDrafts : quickDrafts.slice(0, 1),
+              state: allReady ? 'pending' : 'collecting',
+            },
           },
         ],
       };
-      persist(upsertSession(withUser, cardSession));
+      persist(upsertSession(withUser, intentSession));
       setBusy(false);
       return;
     }
@@ -352,6 +369,27 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
       );
       setBusy(false);
     }
+  };
+
+  /** Formulir "buatkan user" → jadikan kartu konfirmasi berisi satu calon karyawan. */
+  const startEmployeeConfirmation = (
+    sessionId: string,
+    messageId: string,
+    draft: Record<string, unknown>
+  ) => {
+    const session = sessions.find((item) => item.id === sessionId);
+    if (!session) return;
+    persist(
+      upsertSession(sessions, {
+        ...session,
+        updatedAt: new Date().toISOString(),
+        messages: session.messages.map((item) =>
+          item.id === messageId && item.action
+            ? { ...item, action: { ...item.action, drafts: [draft], state: 'pending' as const } }
+            : item
+        ),
+      })
+    );
   };
 
   const cancelEmployeeAction = (sessionId: string, messageId: string) => {
@@ -563,41 +601,39 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
                   Tanyakan apa pun seputar HRIS: rekap kehadiran, alur persetujuan, persiapan payroll, atau
                   kebijakan internal. Jawaban memakai ringkasan data HRIS dan histori percakapan yang relevan.
                 </p>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {QUICK_PROMPTS.map((prompt) => (
-                    <button
-                      key={prompt}
-                      type="button"
-                      onClick={() => void sendMessage(prompt)}
-                      className="text-left rounded-2xl border border-slate-200 bg-[#F9FBFE] px-3 py-2 text-[11px] font-semibold text-[#0B2453] hover:border-[#C69214]/50 hover:bg-[#FFFBEB] cursor-pointer"
-                    >
-                      {prompt}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="rounded-2xl border border-[#C69214]/40 bg-[#FFFBEB] px-3 py-2.5 space-y-1.5">
+                <div className="rounded-2xl border border-[#C69214]/40 bg-[#FFFBEB] px-3 py-2.5 space-y-2">
                   <p className="text-[11px] font-extrabold text-[#0B2453] inline-flex items-center gap-1.5">
                     <UserPlus className="w-3.5 h-3.5 text-[#C69214]" />
-                    Input karyawan lewat chat
+                    Tambah / buat akun karyawan
                   </p>
                   <p className="text-[11px] leading-relaxed text-slate-600">
-                    Tulis <code className="rounded bg-white px-1">Nama | email | Divisi | Jabatan</code> — satu baris
-                    per karyawan, boleh banyak baris sekaligus. Asisten menyiapkan kartu konfirmasi, dan akun baru
-                    dibuat setelah Anda menekan tombolnya (kata sandi awal dibuat otomatis).
+                    Tulis <strong>&ldquo;buatkan user&rdquo;</strong> — asisten akan menanyakan siapa orangnya,
+                    apakah dia <strong>HRD/Admin</strong> atau karyawan divisi lain, lalu meminta data wajib
+                    (nama lengkap, email, divisi, jabatan). Boleh juga langsung dengan format{' '}
+                    <code className="rounded bg-white px-1">Nama | email | Divisi | Jabatan</code> satu baris per
+                    karyawan.
                   </p>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setInput(
-                        'Tambah karyawan:\nBudi Santoso | budi.santoso@sbm.local | Operasional | Staf Operasional'
-                      )
-                    }
-                    className="h-8 px-2.5 rounded-lg bg-[#0B2453] text-[#F3CA62] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <UserPlus className="w-3.5 h-3.5" />
-                    Isi contoh format
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void sendMessage('Buatkan user baru')}
+                      className="h-9 px-3 rounded-xl bg-[#C69214] hover:bg-[#b18212] text-[#0B2453] text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      Buat akun karyawan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setInput(
+                          'Tambah karyawan:\nBudi Santoso | budi.santoso@sbm.local | Operasional | Staf Operasional'
+                        )
+                      }
+                      className="h-9 px-3 rounded-xl border border-[#0B2453]/25 bg-white hover:bg-[#EAF2FD] text-[#0B2453] text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      Isi contoh format
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -627,9 +663,13 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
                           divisions,
                           today: wibNow.isoDate,
                         })}
+                        divisions={divisions}
                         busy={busy}
                         onConfirm={() => void runEmployeeAction(activeSession.id, message.id)}
                         onCancel={() => cancelEmployeeAction(activeSession.id, message.id)}
+                        onStartConfirmation={(draft) =>
+                          startEmployeeConfirmation(activeSession.id, message.id, draft)
+                        }
                       />
                     )}
                     <span
