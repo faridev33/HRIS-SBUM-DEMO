@@ -34,6 +34,7 @@ TRUNCATE TABLE
   public.employee_profiles,
   public.employee_documents,
   public.employee_contracts,
+  public.contract_templates,
   -- presensi, jadwal & pengajuan
   public.schedules,
   public.attendance_records,
@@ -42,6 +43,8 @@ TRUNCATE TABLE
   public.shift_swap_requests,
   public.exit_clearance_requests,
   public.exit_clearance_items,
+  public.employee_inventory,
+  public.inventory_items,
   public.todo_tasks,
   -- payroll & invoice
   public.payroll_settings,

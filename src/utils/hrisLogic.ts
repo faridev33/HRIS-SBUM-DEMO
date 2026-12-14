@@ -37,6 +37,7 @@ import type {
 } from '../types/hris';
 import { computeAnnualPph21, computeEmployeeMonthlyPph21, resolveEmployeePtkp } from './pph21';
 import { MEDIA_MAX_BYTES, estimateDataUrlBytes } from './mediaCompression';
+import { buildPkoSampleClauses, PKO_INTRO } from './contractText';
 
 export const MIN_ATTENDANCE_RADIUS_METERS = 10;
 export const MAX_ATTENDANCE_RADIUS_METERS = 1000;
@@ -3193,7 +3194,7 @@ export function checkScheduleGaps(params: {
 
 /** Judul lengkap dokumen perjanjian kerja berdasarkan tipe kontrak karyawan. */
 export function contractTypeFullLabel(contractType: Employee['contractType']): string {
-  if (contractType === 'PKO') return 'PERJANJIAN KERJA OPERASIONAL (PKO)';
+  if (contractType === 'PKO') return 'PERJANJIAN KEMITRAAN OPERASIONAL (PKO)';
   if (contractType === 'PKWTT') return 'PERJANJIAN KERJA WAKTU TIDAK TERTENTU (PKWTT)';
   return 'PERJANJIAN KERJA WAKTU TERTENTU (PKWT)';
 }
@@ -3337,6 +3338,14 @@ export function buildDefaultContractDocument(
   employee: Pick<Employee, 'nik' | 'contractType' | 'baseSalary' | 'leaveQuota'>,
   year = 2026
 ): { contractNumber: string; introText: string; clauses: string[]; notes: string } {
+  if (employee.contractType === 'PKO') {
+    return {
+      contractNumber: `No. SBM/HRD/PKO/${employee.nik}/${year}`,
+      introText: PKO_INTRO,
+      clauses: buildPkoSampleClauses(),
+      notes: '',
+    };
+  }
   return {
     contractNumber: `No. SBM/HRD/${employee.contractType}/${employee.nik}/${year}`,
     introText:

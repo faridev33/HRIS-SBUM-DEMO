@@ -613,12 +613,21 @@ export function buildExitClearancesExcel(exits: ExitClearanceRequest[]): string 
         'Hari Kerja Terakhir',
         'Alasan',
         'Checklist Selesai',
+        'Barang Inventaris',
         'Status',
         'Diajukan Pada',
         'Diproses Oleh',
       ],
       rows: exits.map((ex) => {
         const done = ex.checklist.filter((c) => c.cleared).length;
+        const assets = ex.assets ?? [];
+        const assetsDone = assets.filter((asset) => asset.status !== 'Dipegang').length;
+        const assetsLabel =
+          assets.length > 0
+            ? `${assetsDone}/${assets.length} selesai: ${assets
+                .map((asset) => `${asset.itemName} x${asset.quantity}`)
+                .join(', ')}`
+            : '-';
         return [
           ex.id,
           ex.nik,
@@ -628,6 +637,7 @@ export function buildExitClearancesExcel(exits: ExitClearanceRequest[]): string 
           ex.lastWorkingDate,
           ex.reason,
           `${done}/${ex.checklist.length}`,
+          assetsLabel,
           ex.status,
           ex.createdLabel,
           ex.reviewedBy || '-',

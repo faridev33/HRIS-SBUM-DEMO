@@ -29,7 +29,10 @@ Alur rilis dan rollback: lihat [MANUAL-VERSI-DAN-ROLLBACK.md](MANUAL-VERSI-DAN-R
 
 ## [Belum dirilis]
 
-- Belum ada perubahan setelah versi 1.0.4.
+- feat(profil): karyawan dapat mengisi sendiri NIK KTP dan Nomor Kartu Keluarga (KK) di Pengaturan → Identitas & Keluarga; wajib tepat 16 digit angka dan tersimpan ke `employee_profiles`.
+- feat(inventaris): master barang (seragam, ID card, perangkat, kunci) + barang yang dipegang karyawan; snapshot barang otomatis masuk Exit Clearance, status Kembali/Hilang/Rusak, dan finalisasi diblokir selama barang wajib masih dipegang. Butuh migrasi `supabase/17-employee-inventory.sql`.
+- feat(kontrak): HRD membuat template PKO/PKWT/PKWTT dan menyebarkannya ke banyak karyawan; karyawan menekan tombol "Saya Sudah Membaca dan Setuju" lalu menandatangani dengan coretan; HRD memantau status persetujuan, melihat gambar TTD, dan dapat meresetnya. Butuh migrasi `supabase/16-contract-templates-and-signatures.sql`.
+- feat(kontrak): template PKO menyediakan contoh 18 pasal bernomor (termasuk 4A/14A/14B) yang bisa dimuat HRD; identitas Pihak Kedua (nama KTP, NIK, alamat, no. HP, posisi dan penempatan) terisi otomatis per karyawan; pratinjau menampilkan judul pasal + poin bernomor; karyawan/HRD dapat mengunduh kontrak sebagai Word `.docx` lengkap dengan tanda tangan.
 
 ## [1.0.0] - 2026-12-13
 

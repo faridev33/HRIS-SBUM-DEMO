@@ -2,8 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  Download,
   FileBadge2,
-  PenTool,
   Plus,
   Printer,
   RotateCcw,
@@ -13,6 +13,8 @@ import {
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
+import { ContractDocumentBody } from '../../shared/ContractDocumentBody';
+import { downloadContractDocx } from '../../utils/contractDocx';
 import {
   ROLE_LABELS,
   type Division,
@@ -113,7 +115,7 @@ export function AdminUserContractDetailPage({
     divisionShiftRules,
     employeeContracts,
     saveEmployeeContractDocument,
-    shiftTemplateFor,
+    resetContractSignature,
     updateEmployeeProfile,
     wibNow,
   } = useHris();
@@ -196,20 +198,16 @@ export function AdminUserContractDetailPage({
   };
 
   const handleResetSignature = () => {
-    setForm((prev) => ({
-      ...prev,
-      contractSigned: false,
-      contractSignedAt: '',
-    }));
-  };
-
-  const handleMarkSigned = () => {
-    const defaultStamp = `${wibNow.isoDate} ${wibNow.timeShort} WIB`;
-    setForm((prev) => ({
-      ...prev,
-      contractSigned: true,
-      contractSignedAt: prev.contractSignedAt.trim() || defaultStamp,
-    }));
+    if (
+      !window.confirm(
+        `Reset tanda tangan ${employee.name}? Coretan, persetujuan, dan waktu TTD akan dihapus agar karyawan menandatangani ulang.`
+      )
+    ) {
+      return;
+    }
+    void resetContractSignature(employee.uid).then((res) => {
+      onShowToast(res.ok ? `Tanda tangan ${employee.name} berhasil direset.` : (res.error ?? 'Gagal mereset tanda tangan.'));
+    });
   };
 
   const handleResetForm = () => {
@@ -279,7 +277,11 @@ export function AdminUserContractDetailPage({
     const signedAtClean = form.contractSigned
       ? form.contractSignedAt.trim() || `${wibNow.isoDate} ${wibNow.timeShort} WIB`
       : '';
-    if (form.contractSigned !== Boolean(employee.contractSigned)) {
+    if (isContractDocDirty && employee.contractSigned) {
+      // Isi kontrak berubah: tanda tangan lama tidak lagi mewakili dokumen baru.
+      next.contractSigned = false;
+      next.contractSignedAt = '';
+    } else if (form.contractSigned !== Boolean(employee.contractSigned)) {
       next.contractSigned = form.contractSigned;
       next.contractSignedAt = signedAtClean;
     } else if (signedAtClean !== (employee.contractSignedAt ?? '')) {
@@ -347,8 +349,6 @@ export function AdminUserContractDetailPage({
       setSaving(false);
     }
   };
-
-  const previewShift = shiftTemplateFor(form.shiftCode, form.division);
 
   return (
     <div className="space-y-5">
@@ -426,6 +426,26 @@ export function AdminUserContractDetailPage({
                 </option>
               ))}
             </select>
+
+            <button
+              type="button"
+              onClick={() => {
+                void downloadContractDocx(employee, {
+                  contractNumber: form.contractNumber,
+                  introText: form.introText,
+                  clauses: form.clauses,
+                  notes: form.notes,
+                  contractType: form.contractType,
+                  signatureDataUrl: savedContractDoc?.signatureDataUrl,
+                  consentAt: savedContractDoc?.consentAt,
+                  signedAt: savedContractDoc?.signedAt || employee.contractSignedAt,
+                }).then((filename) => onShowToast(`Kontrak diunduh: ${filename}`));
+              }}
+              className="h-10 px-3.5 rounded-xl border border-white/25 bg-white/10 hover:bg-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              <span>Unduh Word</span>
+            </button>
 
             <button
               type="button"
@@ -678,12 +698,14 @@ export function AdminUserContractDetailPage({
               Status Tanda Tangan Digital
             </h3>
 
-            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
+            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="space-y-2 min-w-0">
                 {form.contractSigned ? (
                   <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-700">
                     <CheckCircle2 className="w-4 h-4" />
-                    <span>Sudah TTD Digital ({form.contractSignedAt || 'Tercatat'})</span>
+                    <span>
+                      Sudah TTD Digital ({savedContractDoc?.signedAt || form.contractSignedAt || 'Tercatat'})
+                    </span>
                   </div>
                 ) : (
                   <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-700">
@@ -691,12 +713,33 @@ export function AdminUserContractDetailPage({
                     <span>Belum TTD Digital (menunggu tanda tangan karyawan)</span>
                   </div>
                 )}
-                <p className="text-[11px] text-slate-500 mt-1">
-                  Reset TTD bila kontrak diperbarui agar karyawan menandatangani ulang dokumen terbaru.
+                {savedContractDoc?.consentAt && (
+                  <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Sudah membaca &amp; setuju pada {savedContractDoc.consentAt}</span>
+                  </div>
+                )}
+                {savedContractDoc?.signatureDataUrl && (
+                  <div className="rounded-xl border border-slate-200 bg-white p-2 inline-block">
+                    <img
+                      src={savedContractDoc.signatureDataUrl}
+                      alt={`Tanda tangan ${employee.name}`}
+                      className="h-16 w-48 object-contain"
+                    />
+                  </div>
+                )}
+                {savedContractDoc?.templateTitle && (
+                  <div className="text-[11px] text-slate-500">
+                    Template: <strong className="text-[#0B2453]">{savedContractDoc.templateTitle}</strong>
+                  </div>
+                )}
+                <p className="text-[11px] text-slate-500">
+                  Tanda tangan hanya dapat dilakukan karyawan lewat coretan di aplikasi. Isi kontrak
+                  yang diubah otomatis mereset TTD agar karyawan menandatangani ulang.
                 </p>
               </div>
 
-              {form.contractSigned ? (
+              {(form.contractSigned || savedContractDoc?.signedAt) && (
                 <button
                   type="button"
                   onClick={handleResetSignature}
@@ -705,35 +748,8 @@ export function AdminUserContractDetailPage({
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Reset TTD</span>
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleMarkSigned}
-                  className="h-9 px-3 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-                >
-                  <PenTool className="w-3.5 h-3.5" />
-                  <span>Tandai Sudah TTD</span>
-                </button>
               )}
             </div>
-
-            {form.contractSigned && (
-              <label className="block space-y-1.5">
-                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                  Waktu Tanda Tangan Tercatat
-                </span>
-                <input
-                  type="text"
-                  maxLength={40}
-                  value={form.contractSignedAt}
-                  onChange={(e) =>
-                    setForm((prev) => ({ ...prev, contractSignedAt: e.target.value }))
-                  }
-                  placeholder="mis. 2026-11-27 09:30 WIB"
-                  className={`${inputClass} font-mono`}
-                />
-              </label>
-            )}
           </section>
 
           {/* Section 5: Isi Perjanjian Kerja (Nomor Surat, Pembuka, Pasal-Pasal) */}
@@ -783,9 +799,9 @@ export function AdminUserContractDetailPage({
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                  Pasal / Poin Perjanjian ({form.clauses.length}/15)
+                  Pasal / Poin Perjanjian ({form.clauses.length}/40)
                 </span>
-                {form.clauses.length < 15 && (
+                {form.clauses.length < 40 && (
                   <button
                     type="button"
                     onClick={() =>
@@ -825,8 +841,8 @@ export function AdminUserContractDetailPage({
                     )}
                   </div>
                   <textarea
-                    rows={2}
-                    maxLength={1000}
+                    rows={4}
+                    maxLength={4000}
                     value={clause}
                     onChange={(e) =>
                       setForm((prev) => ({
@@ -835,6 +851,7 @@ export function AdminUserContractDetailPage({
                       }))
                     }
                     className="w-full rounded-xl border border-slate-300 bg-white p-2.5 text-xs sm:text-sm text-slate-800 focus:border-[#0B2453] focus:outline-none"
+                    placeholder={'JUDUL PASAL\n1. Poin pertama...\n2. Poin kedua...'}
                   />
                 </div>
               ))}
@@ -903,50 +920,15 @@ export function AdminUserContractDetailPage({
               </div>
             </div>
 
-            <p>{form.introText}</p>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-white rounded-xl border border-slate-200 p-4 text-xs">
-              <div>
-                <span className="text-slate-500">Nama Lengkap:</span>{' '}
-                <strong className="text-[#0B2453]">{form.name || employee.name}</strong>
-              </div>
-              <div>
-                <span className="text-slate-500">NIK / ID Karyawan:</span>{' '}
-                <strong className="font-mono text-[#0B2453]">{employee.nik}</strong>
-              </div>
-              <div>
-                <span className="text-slate-500">Email Akun:</span>{' '}
-                <strong className="text-[#0B2453]">{employee.email}</strong>
-              </div>
-              <div>
-                <span className="text-slate-500">Jabatan / Divisi:</span>{' '}
-                <strong className="text-[#0B2453]">
-                  {form.position || employee.position} — {form.division}
-                </strong>
-              </div>
-              <div>
-                <span className="text-slate-500">Shift Penempatan:</span>{' '}
-                <strong className="text-[#0B2453]">{previewShift.label}</strong>
-              </div>
-              <div>
-                <span className="text-slate-500">Masa Kontrak:</span>{' '}
-                <strong className="font-mono text-[#0B2453]">
-                  {form.joinDate} s/d {form.contractEnd}
-                </strong>
-              </div>
-            </div>
-
-            <ol className="list-decimal pl-5 space-y-1.5 text-xs sm:text-sm">
-              {form.clauses.map((clause, index) => (
-                <li key={index}>{clause}</li>
-              ))}
-            </ol>
-
-            {form.notes.trim() && (
-              <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs text-slate-600">
-                <strong className="text-[#0B2453]">Ketentuan Tambahan:</strong> {form.notes}
-              </div>
-            )}
+            <ContractDocumentBody
+              employee={employee}
+              document={{
+                introText: form.introText,
+                clauses: form.clauses,
+                notes: form.notes,
+                contractType: form.contractType,
+              }}
+            />
 
             <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>

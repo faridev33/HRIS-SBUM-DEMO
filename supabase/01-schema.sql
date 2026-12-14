@@ -157,13 +157,38 @@ CREATE TABLE employee_documents (
     CONSTRAINT chk_employee_doc_file_url_size CHECK (char_length(file_url) <= 2800000)
 );
 
-CREATE TABLE employee_contracts (
-    employee_uid    VARCHAR(128) PRIMARY KEY REFERENCES employees(uid) ON DELETE CASCADE,
-    contract_number VARCHAR(80) NOT NULL UNIQUE,
+-- Template PKO/PKWT/PKWTT yang dibuat HRD dan dapat disebarkan ke banyak karyawan.
+CREATE TABLE contract_templates (
+    id              VARCHAR(128) PRIMARY KEY,
+    title           VARCHAR(160) NOT NULL,
+    contract_type   VARCHAR(10) NOT NULL CHECK (contract_type IN ('PKWT', 'PKO', 'PKWTT')),
+    contract_number VARCHAR(80) NOT NULL,
     intro_text      TEXT NOT NULL,
     clauses         JSONB NOT NULL DEFAULT '[]'::jsonb,
     notes           VARCHAR(500) NOT NULL DEFAULT '',
+    created_by      VARCHAR(120) NOT NULL DEFAULT '',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Satu baris per karyawan: dokumen yang disebarkan HRD (snapshot template),
+-- status persetujuan "sudah membaca & setuju", dan coretan tanda tangannya.
+CREATE TABLE employee_contracts (
+    employee_uid       VARCHAR(128) PRIMARY KEY REFERENCES employees(uid) ON DELETE CASCADE,
+    contract_number    VARCHAR(80) NOT NULL UNIQUE,
+    intro_text         TEXT NOT NULL,
+    clauses            JSONB NOT NULL DEFAULT '[]'::jsonb,
+    notes              VARCHAR(500) NOT NULL DEFAULT '',
+    template_id        VARCHAR(128) REFERENCES contract_templates(id) ON DELETE SET NULL,
+    template_title     VARCHAR(160) NOT NULL DEFAULT '',
+    contract_type      VARCHAR(10) NOT NULL DEFAULT 'PKWT' CHECK (contract_type IN ('PKWT', 'PKO', 'PKWTT')),
+    assigned_at        TIMESTAMPTZ,
+    assigned_by        VARCHAR(120) NOT NULL DEFAULT '',
+    signature_data_url TEXT NOT NULL DEFAULT '',
+    consent_at         TIMESTAMPTZ,
+    signed_at          TIMESTAMPTZ,
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_contract_signature_size CHECK (char_length(signature_data_url) <= 700000)
 );
 
 -- =============================================================================

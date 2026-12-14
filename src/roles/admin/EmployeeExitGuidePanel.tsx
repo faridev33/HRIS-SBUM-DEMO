@@ -50,6 +50,7 @@ const PATHS = [
       'Karyawan mengajukan "Exit Clearance" dari menu Pengajuan: tanggal kerja terakhir + alasan pengunduran diri.',
       'Pengajuan otomatis diteruskan ke atasan langsung (tanpa atasan = langsung ke HRD) dan tampil sebagai kartu di tab Persetujuan.',
       'HRD mengisi checklist serah terima 4 departemen: HRD (ID card & dokumen), Operasional (serah terima tugas), IT & Aset (seragam/perangkat & akses akun), Keuangan (kasbon & hak akhir).',
+      'Barang yang dipegang karyawan (seragam, ID card, perangkat, kunci) dicatat di tab Inventaris Karyawan dan otomatis muncul pada kartu Exit Clearance untuk dicek pengembaliannya.',
       'Finalisasi Exit Clearance menandai seluruh checklist selesai, TETAPI tidak memblokir login dan tidak mengubah data kepegawaian.',
     ],
     keeps: [
@@ -96,7 +97,7 @@ const STEPS: Array<{ title: string; body: string; path?: string }> = [
   },
   {
     title: 'Karyawan mengajukan Exit Clearance',
-    body: 'Karyawan membuka menu Pengajuan lalu mengisi "Pengajuan Exit Clearance" (tanggal kerja terakhir + alasan). Bila karyawan sudah tidak bisa mengakses aplikasinya, catat tanggal kerja terakhir secara tertulis untuk diinput HRD saat proses serah terima.',
+    body: 'Karyawan membuka menu Pengajuan lalu mengisi "Pengajuan Exit Clearance" (tanggal kerja terakhir + alasan). Daftar barang yang masih dipegang tampil di halaman yang sama. Bila karyawan sudah tidak bisa mengakses aplikasinya, catat tanggal kerja terakhir secara tertulis untuk diinput HRD saat proses serah terima.',
     path: 'Pengajuan (sisi karyawan)',
   },
   {
@@ -106,7 +107,7 @@ const STEPS: Array<{ title: string; body: string; path?: string }> = [
   },
   {
     title: 'HRD menuntaskan checklist serah terima',
-    body: 'Centang empat departemen pada kartu Exit Clearance setelah ID card, tugas, perangkat/akses akun, dan kasbon benar-benar selesai.',
+    body: 'Centang empat departemen pada kartu Exit Clearance setelah ID card, tugas, perangkat/akses akun, dan kasbon benar-benar selesai. Pastikan setiap barang inventaris sudah ditandai Kembali, Hilang, atau Rusak — finalisasi diblokir selama masih ada barang wajib kembali.',
     path: 'Persetujuan',
   },
   {

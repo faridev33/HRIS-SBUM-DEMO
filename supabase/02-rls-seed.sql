@@ -48,6 +48,7 @@ ALTER PUBLICATION supabase_realtime ADD TABLE
   employee_profiles,
   employee_documents,
   employee_contracts,
+  contract_templates,
   schedules,
   attendance_records,
   leave_requests,
@@ -75,6 +76,7 @@ ALTER TABLE admin_grants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE employee_profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE employee_documents ENABLE ROW LEVEL SECURITY;
 ALTER TABLE employee_contracts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE contract_templates ENABLE ROW LEVEL SECURITY;
 ALTER TABLE schedules ENABLE ROW LEVEL SECURITY;
 ALTER TABLE attendance_records ENABLE ROW LEVEL SECURITY;
 ALTER TABLE leave_requests ENABLE ROW LEVEL SECURITY;
@@ -375,10 +377,21 @@ CREATE POLICY "employee_documents_admin_delete" ON employee_documents FOR DELETE
 );
 
 -- employee_contracts
+-- Karyawan hanya membaca kontrak miliknya. Penulisan tetap khusus Admin HRD;
+-- persetujuan + coretan TTD karyawan masuk lewat RPC SECURITY DEFINER
+-- submit_my_contract_signature() di 16-contract-templates-and-signatures.sql.
 CREATE POLICY "employee_contracts_select" ON employee_contracts FOR SELECT USING (
   public.is_admin() OR (public.is_active_employee() AND employee_uid = auth.uid()::text)
 );
 CREATE POLICY "employee_contracts_admin_write" ON employee_contracts FOR ALL USING (
+  public.is_admin()
+) WITH CHECK (public.is_admin());
+
+-- contract_templates
+CREATE POLICY "contract_templates_select" ON contract_templates FOR SELECT USING (
+  public.is_admin()
+);
+CREATE POLICY "contract_templates_admin_write" ON contract_templates FOR ALL USING (
   public.is_admin()
 ) WITH CHECK (public.is_admin());
 

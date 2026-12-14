@@ -642,6 +642,57 @@ function mapSwapToDb(d: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
+/** Baris Supabase diterima sebagai `unknown`; guard ini hanya menerima objek. */
+function asDbRow(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object'
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function mapContractDocumentFromDb(input: unknown): Record<string, unknown> {
+  const row = asDbRow(input);
+  return {
+    uid: row.employee_uid,
+    contractNumber: row.contract_number,
+    introText: row.intro_text,
+    clauses: row.clauses ?? [],
+    notes: row.notes ?? '',
+    templateId: emptyIfNull(row.template_id),
+    templateTitle: emptyIfNull(row.template_title),
+    contractType:
+      row.contract_type === 'PKO' || row.contract_type === 'PKWTT'
+        ? row.contract_type
+        : 'PKWT',
+    assignedAt: isoToWibStamp(row.assigned_at),
+    assignedBy: emptyIfNull(row.assigned_by),
+    signatureDataUrl: emptyIfNull(row.signature_data_url),
+    consentAt: isoToWibStamp(row.consent_at),
+    signedAt: isoToWibStamp(row.signed_at),
+    updatedAt: emptyIfNull(row.updated_at),
+  };
+}
+
+function mapContractTemplateFromDb(input: unknown): Record<string, unknown> {
+  const row = asDbRow(input);
+  return {
+    id: String(row.id ?? ''),
+    title: String(row.title ?? ''),
+    contractType:
+      row.contract_type === 'PKO' || row.contract_type === 'PKWTT'
+        ? row.contract_type
+        : 'PKWT',
+    contractNumber: String(row.contract_number ?? ''),
+    introText: String(row.intro_text ?? ''),
+    clauses: Array.isArray(row.clauses)
+      ? row.clauses.filter((c: unknown): c is string => typeof c === 'string')
+      : [],
+    notes: String(row.notes ?? ''),
+    createdBy: emptyIfNull(row.created_by),
+    createdAt: isoToWibStamp(row.created_at),
+    updatedAt: isoToWibStamp(row.updated_at),
+  };
+}
+
 // ============================================================================
 // CORE OPERATIONS: getDoc, getDocs, setDoc, updateDoc, deleteDoc, onSnapshot
 // ============================================================================
@@ -690,14 +741,16 @@ export async function getDoc(ref: DocRef): Promise<DocSnapshot> {
       .maybeSingle();
     if (error) throw error;
     if (!data) return makeDocSnap(ref.id, null);
-    return makeDocSnap(ref.id, {
-      uid: data.employee_uid,
-      contractNumber: data.contract_number,
-      introText: data.intro_text,
-      clauses: data.clauses ?? [],
-      notes: data.notes ?? '',
-      updatedAt: emptyIfNull(data.updated_at),
-    });
+    return makeDocSnap(ref.id, mapContractDocumentFromDb(data));
+  }
+  if (ref.col === 'contractTemplates') {
+    const { data, error } = await client
+      .from('contract_templates')
+      .select('*')
+      .eq('id', ref.id)
+      .maybeSingle();
+    if (error) throw error;
+    return makeDocSnap(ref.id, data ? mapContractTemplateFromDb(data) : null);
   }
   if (ref.col === 'schedules') {
     const { data, error } = await client
@@ -1121,17 +1174,78 @@ async function readDocs(target: ColRef | QueryRef): Promise<QuerySnapshot> {
       applyFilters(client.from('employee_contracts').select('*'))
     );
     return makeQuerySnap(
-      data.map((r: any) => ({
-        id: r.employee_uid,
+      data.map((r) => ({
+        id: String(asDbRow(r).employee_uid ?? ''),
+        data: mapContractDocumentFromDb(r),
+      }))
+    );
+  }
+  if (col === 'contractTemplates') {
+    const data = await fetchAllPages('id', () =>
+      applyFilters(client.from('contract_templates').select('*'))
+    );
+    return makeQuerySnap(
+      data.map((r) => ({
+        id: String(asDbRow(r).id ?? ''),
+        data: mapContractTemplateFromDb(r),
+      }))
+    );
+  }
+  if (col === 'inventoryItems') {
+    const data = await fetchAllPages<Record<string, unknown>>('id', () =>
+      applyFilters(client.from('inventory_items').select('*'))
+    );
+    return makeQuerySnap(
+      data.map((r) => ({
+        id: String(r.id ?? ''),
         data: {
-          uid: r.employee_uid,
-          contractNumber: r.contract_number,
-          introText: r.intro_text,
-          clauses: r.clauses ?? [],
-          notes: r.notes ?? '',
-          updatedAt: emptyIfNull(r.updated_at),
+          id: String(r.id ?? ''),
+          name: String(r.name ?? ''),
+          category: String(r.category ?? 'Lainnya'),
+          unit: String(r.unit ?? 'pcs'),
+          requiresReturn: r.requires_return !== false,
+          active: r.is_active !== false,
+          notes: String(r.notes ?? ''),
+          createdBy: emptyIfNull(r.created_by),
+          createdLabel: isoToWibStamp(r.created_at),
         },
       }))
+    );
+  }
+  if (col === 'employeeInventory') {
+    const data = await fetchAllPages<Record<string, unknown>>('id', () =>
+      applyFilters(
+        client
+          .from('employee_inventory')
+          .select('*, employees!employee_inventory_employee_uid_fkey(nik, name)')
+      )
+    );
+    return makeQuerySnap(
+      data.map((r) => {
+        const emp = (r.employees as Record<string, unknown> | null) ?? {};
+        return {
+          id: String(r.id ?? ''),
+          data: {
+            id: String(r.id ?? ''),
+            uid: String(r.employee_uid ?? ''),
+            nik: String(emp.nik ?? ''),
+            employeeName: String(emp.name ?? ''),
+            itemId: emptyIfNull(r.item_id),
+            itemName: String(r.item_name ?? ''),
+            category: String(r.category ?? 'Lainnya'),
+            unit: String(r.unit ?? 'pcs'),
+            requiresReturn: r.requires_return !== false,
+            quantity: num(r.quantity, 1),
+            issuedDate: String(r.issued_date ?? ''),
+            condition: r.condition ?? 'Baik',
+            status: r.status ?? 'Dipegang',
+            returnedAt: isoToWibStamp(r.returned_at),
+            notes: String(r.notes ?? ''),
+            recordedBy: String(r.recorded_by ?? ''),
+            createdLabel: isoToWibStamp(r.created_at),
+          },
+        };
+      })
     );
   }
   if (col === 'schedules') {
@@ -1220,6 +1334,7 @@ async function readDocs(target: ColRef | QueryRef): Promise<QuerySnapshot> {
               task: it.task,
               cleared: Boolean(it.cleared),
             })),
+            assets: Array.isArray(r.asset_checklist) ? r.asset_checklist : [],
             status: r.status,
             reviewedBy: emptyIfNull(r.reviewed_by),
             createdLabel: isoToWibStamp(r.created_at) || String(r.created_at ?? '').slice(0, 10),
@@ -1427,6 +1542,66 @@ export async function setDoc(
     if (error) throw error;
     return;
   }
+  if (ref.col === 'contractTemplates') {
+    const { error } = await client.from('contract_templates').upsert(
+      {
+        id: ref.id,
+        title: String(data.title ?? ''),
+        contract_type:
+          data.contractType === 'PKO' || data.contractType === 'PKWTT'
+            ? data.contractType
+            : 'PKWT',
+        contract_number: String(data.contractNumber ?? ''),
+        intro_text: String(data.introText ?? ''),
+        clauses: data.clauses ?? [],
+        notes: String(data.notes ?? ''),
+        created_by: String(data.createdBy ?? ''),
+      },
+      { onConflict: 'id' }
+    );
+    if (error) throw error;
+    return;
+  }
+  if (ref.col === 'inventoryItems') {
+    const { error } = await client.from('inventory_items').upsert(
+      {
+        id: ref.id,
+        name: String(data.name ?? ''),
+        category: String(data.category ?? 'Lainnya'),
+        unit: String(data.unit ?? 'pcs'),
+        requires_return: data.requiresReturn !== false,
+        is_active: data.active !== false,
+        notes: String(data.notes ?? ''),
+        created_by: String(data.createdBy ?? ''),
+      },
+      { onConflict: 'id' }
+    );
+    if (error) throw error;
+    return;
+  }
+  if (ref.col === 'employeeInventory') {
+    const { error } = await client.from('employee_inventory').upsert(
+      {
+        id: ref.id,
+        employee_uid: String(data.uid ?? ''),
+        item_id: nullIfEmpty(data.itemId),
+        item_name: String(data.itemName ?? ''),
+        category: String(data.category ?? 'Lainnya'),
+        unit: String(data.unit ?? 'pcs'),
+        requires_return: data.requiresReturn !== false,
+        quantity: num(data.quantity, 1),
+        issued_date: String(data.issuedDate ?? ''),
+        condition: String(data.condition ?? 'Baik'),
+        status: String(data.status ?? 'Dipegang'),
+        returned_at: wibStampToIso(data.returnedAt),
+        notes: String(data.notes ?? ''),
+        recorded_by: String(data.recordedBy ?? ''),
+      },
+      { onConflict: 'id' }
+    );
+    if (error) throw error;
+    return;
+  }
   if (ref.col === 'admins') {
     const { error } = await client.from('admin_grants').upsert(
       {
@@ -1492,6 +1667,17 @@ export async function setDoc(
         intro_text: data.introText ?? '',
         clauses: data.clauses ?? [],
         notes: data.notes ?? '',
+        template_id: emptyIfNull(data.templateId),
+        template_title: String(data.templateTitle ?? ''),
+        contract_type:
+          data.contractType === 'PKO' || data.contractType === 'PKWTT'
+            ? data.contractType
+            : 'PKWT',
+        assigned_at: wibStampToIso(data.assignedAt),
+        assigned_by: String(data.assignedBy ?? ''),
+        signature_data_url: String(data.signatureDataUrl ?? ''),
+        consent_at: wibStampToIso(data.consentAt),
+        signed_at: wibStampToIso(data.signedAt),
       },
       { onConflict: 'employee_uid' }
     );
@@ -1538,6 +1724,7 @@ export async function setDoc(
         reason: data.reason ?? '',
         status: data.status ?? 'Menunggu',
         reviewed_by: data.reviewedBy ?? '',
+        asset_checklist: Array.isArray(data.assets) ? data.assets : [],
       },
       { onConflict: 'id' }
     );
@@ -2046,7 +2233,40 @@ export async function updateDoc(ref: DocRef, patchData: Record<string, unknown>)
     if ('introText' in patchData) out.intro_text = patchData.introText ?? '';
     if ('clauses' in patchData) out.clauses = patchData.clauses ?? [];
     if ('notes' in patchData) out.notes = patchData.notes ?? '';
+    if ('templateId' in patchData) out.template_id = emptyIfNull(patchData.templateId);
+    if ('templateTitle' in patchData) out.template_title = String(patchData.templateTitle ?? '');
+    if ('contractType' in patchData) {
+      out.contract_type =
+        patchData.contractType === 'PKO' || patchData.contractType === 'PKWTT'
+          ? patchData.contractType
+          : 'PKWT';
+    }
+    if ('assignedAt' in patchData) out.assigned_at = wibStampToIso(patchData.assignedAt);
+    if ('assignedBy' in patchData) out.assigned_by = String(patchData.assignedBy ?? '');
+    if ('signatureDataUrl' in patchData) {
+      out.signature_data_url = String(patchData.signatureDataUrl ?? '');
+    }
+    if ('consentAt' in patchData) out.consent_at = wibStampToIso(patchData.consentAt);
+    if ('signedAt' in patchData) out.signed_at = wibStampToIso(patchData.signedAt);
     const { error } = await client.from('employee_contracts').update(out).eq('employee_uid', ref.id);
+    if (error) throw error;
+    return;
+  }
+  if (ref.col === 'contractTemplates') {
+    const out: Record<string, unknown> = {};
+    if ('title' in patchData) out.title = String(patchData.title ?? '');
+    if ('contractType' in patchData) {
+      out.contract_type =
+        patchData.contractType === 'PKO' || patchData.contractType === 'PKWTT'
+          ? patchData.contractType
+          : 'PKWT';
+    }
+    if ('contractNumber' in patchData) out.contract_number = String(patchData.contractNumber ?? '');
+    if ('introText' in patchData) out.intro_text = String(patchData.introText ?? '');
+    if ('clauses' in patchData) out.clauses = patchData.clauses ?? [];
+    if ('notes' in patchData) out.notes = String(patchData.notes ?? '');
+    if ('createdBy' in patchData) out.created_by = String(patchData.createdBy ?? '');
+    const { error } = await client.from('contract_templates').update(out).eq('id', ref.id);
     if (error) throw error;
     return;
   }
@@ -2080,10 +2300,44 @@ export async function updateDoc(ref: DocRef, patchData: Record<string, unknown>)
     if (error) throw error;
     return;
   }
+  if (ref.col === 'inventoryItems') {
+    const out: Record<string, unknown> = {};
+    if ('name' in patchData) out.name = patchData.name;
+    if ('category' in patchData) out.category = patchData.category;
+    if ('unit' in patchData) out.unit = patchData.unit;
+    if ('requiresReturn' in patchData) out.requires_return = Boolean(patchData.requiresReturn);
+    if ('active' in patchData) out.is_active = Boolean(patchData.active);
+    if ('notes' in patchData) out.notes = patchData.notes ?? '';
+    if (Object.keys(out).length > 0) {
+      const { error } = await client.from('inventory_items').update(out).eq('id', ref.id);
+      if (error) throw error;
+    }
+    return;
+  }
+  if (ref.col === 'employeeInventory') {
+    const out: Record<string, unknown> = {};
+    if ('itemId' in patchData) out.item_id = nullIfEmpty(patchData.itemId);
+    if ('itemName' in patchData) out.item_name = patchData.itemName;
+    if ('category' in patchData) out.category = patchData.category;
+    if ('unit' in patchData) out.unit = patchData.unit;
+    if ('requiresReturn' in patchData) out.requires_return = Boolean(patchData.requiresReturn);
+    if ('quantity' in patchData) out.quantity = num(patchData.quantity, 1);
+    if ('issuedDate' in patchData) out.issued_date = patchData.issuedDate;
+    if ('condition' in patchData) out.condition = patchData.condition;
+    if ('status' in patchData) out.status = patchData.status;
+    if ('returnedAt' in patchData) out.returned_at = wibStampToIso(patchData.returnedAt);
+    if ('notes' in patchData) out.notes = patchData.notes ?? '';
+    if (Object.keys(out).length > 0) {
+      const { error } = await client.from('employee_inventory').update(out).eq('id', ref.id);
+      if (error) throw error;
+    }
+    return;
+  }
   if (ref.col === 'exitClearances') {
     const out: Record<string, unknown> = {};
     if ('status' in patchData) out.status = patchData.status;
     if ('reviewedBy' in patchData) out.reviewed_by = patchData.reviewedBy ?? '';
+    if ('assets' in patchData) out.asset_checklist = Array.isArray(patchData.assets) ? patchData.assets : [];
     if (Object.keys(out).length > 0) {
       const { error } = await client.from('exit_clearance_requests').update(out).eq('id', ref.id);
       if (error) throw error;
@@ -2151,6 +2405,9 @@ export async function deleteDoc(ref: DocRef): Promise<void> {
     employeeProfiles: { table: 'employee_profiles', pk: 'uid' },
     employeeDocuments: { table: 'employee_documents', pk: 'id' },
     employeeContracts: { table: 'employee_contracts', pk: 'employee_uid' },
+    contractTemplates: { table: 'contract_templates', pk: 'id' },
+    inventoryItems: { table: 'inventory_items', pk: 'id' },
+    employeeInventory: { table: 'employee_inventory', pk: 'id' },
     schedules: { table: 'schedules', pk: 'id' },
     attendance: { table: 'attendance_records', pk: 'id' },
     leaves: { table: 'leave_requests', pk: 'id' },
@@ -2193,6 +2450,9 @@ function getRealtimeTables(target: DocRef | ColRef | QueryRef): string[] {
     employeeProfiles: 'employee_profiles',
     employeeDocuments: 'employee_documents',
     employeeContracts: 'employee_contracts',
+    contractTemplates: 'contract_templates',
+    inventoryItems: 'inventory_items',
+    employeeInventory: 'employee_inventory',
     schedules: 'schedules',
     attendance: 'attendance_records',
     leaves: 'leave_requests',

@@ -9,7 +9,13 @@ import {
 } from '../utils/mediaCompression';
 import { EDUCATION_LEVELS, GENDERS, MARITAL_STATUSES, PTKP_LABELS, PTKP_STATUSES, ROLE_LABELS } from '../types/hris';
 import type { EducationLevel, EmployeeDocumentKind, EmployeeGender, HrdEditableEmployeeFields, MaritalStatus, PtkpStatus, TaxEmploymentStatus } from '../types/hris';
-import { isValidNpwpDigits, renderSquareAvatar, sanitizeNpwpDigits } from '../utils/hrisLogic';
+import {
+  isSixteenDigits,
+  isValidNpwpDigits,
+  renderSquareAvatar,
+  sanitizeNpwpDigits,
+  sanitizeSixteenDigits,
+} from '../utils/hrisLogic';
 import {
   disablePushNotifications,
   enablePushNotifications,
@@ -188,6 +194,8 @@ export function SettingsView() {
   const [profile, setProfile] = useState<{
     phone: string;
     address: string;
+    ktpNumber: string;
+    kkNumber: string;
     fullNameKtp: string;
     birthPlace: string;
     birthDate: string;
@@ -210,6 +218,8 @@ export function SettingsView() {
   }>({
     phone: '',
     address: '',
+    ktpNumber: '',
+    kkNumber: '',
     fullNameKtp: '',
     birthPlace: '',
     birthDate: '',
@@ -242,6 +252,7 @@ export function SettingsView() {
   const syncProfileFromUser = (user: NonNullable<typeof currentUser>) => {
     setProfile({
       phone: user.phone ?? '', address: user.address ?? '',
+      ktpNumber: user.ktpNumber ?? '', kkNumber: user.kkNumber ?? '',
       fullNameKtp: user.fullNameKtp ?? '', birthPlace: user.birthPlace ?? '',
       birthDate: user.birthDate ?? '', ktpAddress: user.ktpAddress ?? '',
       gender: user.gender ?? '', motherName: user.motherName ?? '',
@@ -318,15 +329,25 @@ export function SettingsView() {
     field: keyof typeof profile,
     label: string,
     type = 'text',
-    payrollOnly = false
+    payrollOnly = false,
+    /** true = hanya 16 digit angka (NIK KTP / nomor KK), mengikuti rules Firestore. */
+    digits16 = false
   ) => (
     <label className="space-y-1.5">
       <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">{label}</span>
       <input
         type={type}
+        inputMode={digits16 ? 'numeric' : undefined}
+        maxLength={digits16 ? 16 : undefined}
+        placeholder={digits16 ? '16 digit angka' : undefined}
         disabled={!isEditing || (payrollOnly && !canEditPayrollProfile)}
         value={profile[field] === null ? '' : String(profile[field])}
-        onChange={(event) => updateProfileField(field, event.target.value)}
+        onChange={(event) =>
+          updateProfileField(
+            field,
+            digits16 ? event.target.value.replace(/[^0-9]/g, '') : event.target.value
+          )
+        }
         className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-800 shadow-xs transition-colors placeholder:text-slate-400 focus:border-[#0B2453] focus:outline-none focus:ring-2 focus:ring-[#0B2453]/10 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
       />
     </label>
@@ -339,6 +360,16 @@ export function SettingsView() {
       setProfileError('NPWP harus 15 atau 16 digit angka.');
       return;
     }
+    const rawKtpDigits = profile.ktpNumber.replace(/[^0-9]/g, '');
+    if (rawKtpDigits.length > 0 && !isSixteenDigits(rawKtpDigits)) {
+      setProfileError('NIK KTP harus tepat 16 digit angka.');
+      return;
+    }
+    const rawKkDigits = profile.kkNumber.replace(/[^0-9]/g, '');
+    if (rawKkDigits.length > 0 && !isSixteenDigits(rawKkDigits)) {
+      setProfileError('Nomor Kartu Keluarga harus tepat 16 digit angka.');
+      return;
+    }
     setProfileBusy(true); setProfileError(null); setProfileNotice(null);
     try {
       // Kirim hanya field yang benar-benar berubah supaya data terverifikasi HRD
@@ -347,7 +378,14 @@ export function SettingsView() {
       const patch: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(profile)) {
         const prevValue = previous[key];
-        const nextValue = key === 'npwpNumber' ? sanitizeNpwpDigits(profile.npwpNumber) : value;
+        const nextValue =
+          key === 'npwpNumber'
+            ? sanitizeNpwpDigits(profile.npwpNumber)
+            : key === 'ktpNumber'
+              ? sanitizeSixteenDigits(profile.ktpNumber)
+              : key === 'kkNumber'
+                ? sanitizeSixteenDigits(profile.kkNumber)
+                : value;
         if (String(nextValue ?? '') !== String(prevValue ?? '')) patch[key] = nextValue;
       }
       if (Object.keys(patch).length === 0) {
@@ -722,6 +760,10 @@ export function SettingsView() {
           <fieldset className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
             <legend className="px-1 text-xs font-extrabold text-[#0B2453]">Identitas &amp; Keluarga</legend>
             {profileInput('fullNameKtp', 'Nama Sesuai KTP')}
+            <div className="grid grid-cols-2 gap-3">
+              {profileInput('ktpNumber', 'NIK KTP', 'text', false, true)}
+              {profileInput('kkNumber', 'Nomor Kartu Keluarga (KK)', 'text', false, true)}
+            </div>
             <div className="grid grid-cols-2 gap-3">
               {profileInput('birthPlace', 'Tempat Lahir')}
               {profileInput('birthDate', 'Tanggal Lahir', 'date')}

@@ -167,6 +167,20 @@ const sampleExits: ExitClearanceRequest[] = [
     division: 'Security',
     lastWorkingDate: '2026-12-31',
     reason: 'Akhir kontrak',
+    assets: [
+      {
+        inventoryId: 'empi_1',
+        itemName: 'Seragam Security',
+        category: 'Seragam',
+        unit: 'set',
+        quantity: 2,
+        requiresReturn: true,
+        status: 'Dikembalikan',
+        checkedAt: '2026-11-25 10:00 WIB',
+        checkedBy: 'HRD',
+        note: '',
+      },
+    ],
     checklist: [
       { department: 'HRD', task: 'Pengembalian ID Card', cleared: true },
       { department: 'Operasional', task: 'Serah terima area', cleared: true },

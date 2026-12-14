@@ -17,6 +17,7 @@ import {
   History,
   MapPin,
   IdCard,
+  Package,
   Paperclip,
   Receipt,
   ShieldAlert,
@@ -40,6 +41,7 @@ import { AssistedAttendancePanel } from '../../shared/AssistedAttendancePanel';
 import { ScheduleCalendarView } from '../../shared/ScheduleCalendarView';
 import { useSlidingIndicator } from '../../shared/useSlidingIndicator';
 import { ROLE_LABELS } from '../../types/hris';
+import type { ExitClearanceAsset, ExitClearanceRequest } from '../../types/hris';
 import {
   checkLeaveBackupCoverage,
   formatRupiah,
@@ -69,9 +71,12 @@ import { SupervisorPanelView } from '../supervisor/SupervisorPanelView';
 import { ShiftSwapPolicyPanel } from './ShiftSwapPolicyPanel';
 import { DocumentValidationPanel } from './DocumentValidationPanel';
 import { EmployeeExitGuidePanel } from './EmployeeExitGuidePanel';
+import { InventoryPanel } from './InventoryPanel';
+import { ExitAssetChecklist } from '../../shared/ExitAssetChecklist';
 export type HrdSubTab =
   | 'persetujuan'
   | 'karyawan'
+  | 'inventaris'
   | 'nonaktif'
   | 'panduan-keluar'
   | 'input-karyawan'
@@ -118,6 +123,7 @@ export function HrdView({
     overtimes,
     shiftSwaps,
     exitClearances,
+    employeeInventory,
     schedules,
     divisions,
     employeeDocuments,
@@ -128,6 +134,7 @@ export function HrdView({
     reviewOvertime,
     reviewShiftSwap,
     reviewExitClearance,
+    setExitAssetStatus,
     isFirebaseSynced,
     toggleEmployeeActive,
     updateEmployeeProfile,
@@ -160,6 +167,8 @@ export function HrdView({
   const [activeBusyUid, setActiveBusyUid] = useState<string | null>(null);
   /** Karyawan non-aktif yang slip gajinya langsung dibuka di tab Slip Gaji. */
   const [payrollSeedUid, setPayrollSeedUid] = useState<string | null>(null);
+  /** Barang inventaris Exit Clearance yang sedang diproses HRD. */
+  const [exitAssetBusyId, setExitAssetBusyId] = useState<string | null>(null);
 
   // Tombol akses cepat karyawan mengisi kolom pencarian tabel data karyawan.
   useEffect(() => {
@@ -209,6 +218,35 @@ export function HrdView({
       setNotice(null);
       noticeTimerRef.current = null;
     }, 4500);
+  };
+
+  /**
+   * Barang Exit Clearance = snapshot saat pengajuan + barang yang masih
+   * dipegang saat ini. Barang yang ditambahkan HRD setelah pengajuan tetap
+   * terlihat dan bisa diputuskan tanpa menunggu karyawan mengajukan ulang.
+   */
+  const exitAssetsFor = (exit: ExitClearanceRequest): ExitClearanceAsset[] => {
+    const snapshot = Array.isArray(exit.assets) ? exit.assets : [];
+    const known = new Set(snapshot.map((asset) => asset.inventoryId));
+    const currentHeld = employeeInventory
+      .filter(
+        (entry) => entry.uid === exit.uid && entry.status === 'Dipegang' && !known.has(entry.id)
+      )
+      .map(
+        (entry): ExitClearanceAsset => ({
+          inventoryId: entry.id,
+          itemName: entry.itemName,
+          category: entry.category,
+          unit: entry.unit,
+          quantity: entry.quantity,
+          requiresReturn: entry.requiresReturn,
+          status: entry.status,
+          checkedAt: '',
+          checkedBy: '',
+          note: entry.notes,
+        })
+      );
+    return [...snapshot, ...currentHeld];
   };
 
   /**
@@ -545,6 +583,11 @@ export function HrdView({
               id: 'karyawan',
               label: 'Data Karyawan',
               icon: <Users className="w-4 h-4 shrink-0" />,
+            },
+            {
+              id: 'inventaris',
+              label: 'Inventaris Karyawan',
+              icon: <Package className="w-4 h-4 shrink-0" />,
             },
             {
               id: 'nonaktif',
@@ -976,48 +1019,79 @@ export function HrdView({
                 </div>
               )}
 
-              {exitClearances.map((ex) => (
-                <ApprovalCard
-                  key={ex.id}
-                  title={`Exit Clear: ${ex.employeeName} (${ex.nik})`}
-                  meta={`Hari terakhir: ${ex.lastWorkingDate} • ${ex.position} • checklist ${ex.checklist.filter((c) => c.cleared).length}/${ex.checklist.length}${routingLabel(ex.supervisorUid ?? '')}`}
-                  status={ex.status}
-                  reason={ex.reason}
-                  approveLabel="Finalisasi Exit Clear"
-                  onApprove={
-                    canReview(ex.uid, ex.supervisorUid)
-                      ? () => {
-                          const belumSelesai = ex.checklist.filter((c) => !c.cleared).length;
-                          const pesan =
-                            belumSelesai > 0
-                              ? `${belumSelesai} item serah-terima belum dicentang. Finalisasi tetap menandai semuanya selesai. Lanjutkan?`
-                              : `Finalisasi exit clearance ${ex.employeeName}?`;
-                          if (!window.confirm(pesan)) return;
-                          void reviewExitClearance(ex.id, 'Disetujui').then((res) =>
+              {exitClearances.map((ex) => {
+                const exitAssets = exitAssetsFor(ex);
+                const pendingReturn = exitAssets.filter(
+                  (asset) => asset.requiresReturn && asset.status === 'Dipegang'
+                ).length;
+                const settledAssets = exitAssets.filter((asset) => asset.status !== 'Dipegang').length;
+                return (
+                  <ApprovalCard
+                    key={ex.id}
+                    title={`Exit Clear: ${ex.employeeName} (${ex.nik})`}
+                    meta={`Hari terakhir: ${ex.lastWorkingDate} • ${ex.position} • checklist ${ex.checklist.filter((c) => c.cleared).length}/${ex.checklist.length} • barang ${settledAssets}/${exitAssets.length}${routingLabel(ex.supervisorUid ?? '')}`}
+                    status={ex.status}
+                    reason={ex.reason}
+                    extraContent={
+                      <ExitAssetChecklist
+                        assets={exitAssets}
+                        readOnly={!canReview(ex.uid, ex.supervisorUid) || ex.status !== 'Menunggu'}
+                        busyId={exitAssetBusyId}
+                        onSetStatus={(inventoryId, status) => {
+                          setExitAssetBusyId(inventoryId);
+                          void setExitAssetStatus(ex.id, inventoryId, status).then((res) => {
+                            setExitAssetBusyId(null);
                             showToast(
                               res.ok
-                                ? `Exit Clearance ${ex.employeeName} disetujui.`
-                                : res.error ?? 'Gagal menyetujui exit clearance.'
-                            )
-                          );
-                        }
-                      : undefined
-                  }
-                  onReject={
-                    ex.status === 'Menunggu' && canReview(ex.uid, ex.supervisorUid)
-                      ? () => {
-                          void reviewExitClearance(ex.id, 'Ditolak').then((res) =>
-                            showToast(
-                              res.ok
-                                ? `Exit Clearance ${ex.employeeName} ditolak.`
-                                : res.error ?? 'Gagal menolak exit clearance.'
-                            )
-                          );
-                        }
-                      : undefined
-                  }
-                />
-              ))}
+                                ? `Status barang diperbarui: ${status}.`
+                                : res.error ?? 'Gagal memperbarui status barang.'
+                            );
+                          });
+                        }}
+                      />
+                    }
+                    approveLabel="Finalisasi Exit Clear"
+                    onApprove={
+                      canReview(ex.uid, ex.supervisorUid)
+                        ? () => {
+                            if (pendingReturn > 0) {
+                              showToast(
+                                `Masih ada ${pendingReturn} barang wajib dikembalikan. Selesaikan dulu inventarisnya.`
+                              );
+                              return;
+                            }
+                            const belumSelesai = ex.checklist.filter((c) => !c.cleared).length;
+                            const pesan =
+                              belumSelesai > 0
+                                ? `${belumSelesai} item serah-terima belum dicentang. Finalisasi tetap menandai semuanya selesai. Lanjutkan?`
+                                : `Finalisasi exit clearance ${ex.employeeName}?`;
+                            if (!window.confirm(pesan)) return;
+                            void reviewExitClearance(ex.id, 'Disetujui').then((res) =>
+                              showToast(
+                                res.ok
+                                  ? `Exit Clearance ${ex.employeeName} disetujui.`
+                                  : res.error ?? 'Gagal menyetujui exit clearance.'
+                              )
+                            );
+                          }
+                        : undefined
+                    }
+                    onReject={
+                      ex.status === 'Menunggu' && canReview(ex.uid, ex.supervisorUid)
+                        ? () => {
+                            void reviewExitClearance(ex.id, 'Ditolak').then((res) =>
+                              showToast(
+                                res.ok
+                                  ? `Exit Clearance ${ex.employeeName} ditolak.`
+                                  : res.error ?? 'Gagal menolak exit clearance.'
+                              )
+                            );
+                          }
+                        : undefined
+                    }
+                  />
+                );
+              })}
             </div>
           </section>
 
@@ -1118,6 +1192,8 @@ export function HrdView({
       )}
 
       {/* SUBTAB 2: DATA KARYAWAN */}
+      {subTab === 'inventaris' && <InventoryPanel onShowToast={showToast} />}
+
       {subTab === 'karyawan' && (
         <section className="rounded-3xl bg-white p-5 sm:p-6 shadow-xs border border-slate-200/80 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">

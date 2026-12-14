@@ -59,14 +59,21 @@ import type {
   DivisionShiftRule,
   DocumentValidationStatus,
   EducationLevel,
+  ContractTemplate,
+  ContractTemplateInput,
   Employee,
   EmployeeContractDocument,
   EmployeeDocumentKind,
   EmployeeDocumentValidationMeta,
   EmployeeGender,
+  EmployeeInventory,
+  EmployeeInventoryStatus,
   EmployeePersonalData,
   EmployeeProfile,
+  ExitClearanceAsset,
   ExitClearanceRequest,
+  InventoryCondition,
+  InventoryItem,
   HrdEditableEmployeeFields,
   LeaveRequest,
   MaritalStatus,
@@ -174,6 +181,7 @@ const LOCAL_PAYSLIP_COMPONENTS_KEY = 'sbum_hris_payslip_components_v1';
 const LOCAL_PAYROLL_SETTINGS_KEY = 'sbum_hris_payroll_settings_v1';
 const LOCAL_USER_PAYROLL_CONFIGS_KEY = 'sbum_hris_user_payroll_configs_v1';
 const LOCAL_EMPLOYEE_CONTRACTS_KEY = 'sbum_hris_employee_contracts_v1';
+const LOCAL_CONTRACT_TEMPLATES_KEY = 'sbum_hris_contract_templates_v1';
 const LOCAL_ATTENDANCE_LOCATION_KEY = 'sbum_hris_attendance_location_v1';
 const LOCAL_SHIFT_SWAP_POLICY_KEY = 'sbum_hris_shift_swap_policy_v1';
 /** Preferensi tema tampilan (terang/gelap) yang dipilih user; bertahan lintas sesi. */
@@ -366,6 +374,8 @@ interface HrisContextValue {
   overtimes: OvertimeRequest[];
   shiftSwaps: ShiftSwapRequest[];
   exitClearances: ExitClearanceRequest[];
+  inventoryItems: InventoryItem[];
+  employeeInventory: EmployeeInventory[];
   schedules: ScheduleEntry[];
   localPhotos: Record<string, { in?: string; out?: string }>;
   wibNow: WibComponents;
@@ -431,12 +441,31 @@ interface HrisContextValue {
     notes?: string
   ) => Promise<void>;
   deleteEmployeeDocument: (uid: string, kind: EmployeeDocumentKind) => Promise<void>;
-  signContract: (uid: string) => Promise<{ ok: boolean; error?: string }>;
+  signContract: (uid: string, signatureDataUrl: string) => Promise<{ ok: boolean; error?: string }>;
+  resetContractSignature: (uid: string) => Promise<{ ok: boolean; error?: string }>;
   employeeContracts: Record<string, EmployeeContractDocument>;
   saveEmployeeContractDocument: (
     uid: string,
     input: Omit<EmployeeContractDocument, 'uid' | 'updatedAt'>
   ) => Promise<{ ok: boolean; localOnly?: boolean; error?: string }>;
+  /** Template PKO/PKWT/PKWTT buatan HRD (hanya dimuat untuk sesi HRD). */
+  contractTemplates: ContractTemplate[];
+  saveContractTemplate: (
+    input: ContractTemplateInput
+  ) => Promise<{ ok: true; template: ContractTemplate; localOnly?: boolean } | { ok: false; error: string }>;
+  deleteContractTemplate: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  /**
+   * Sebarkan template ke banyak karyawan sekaligus. Kontrak yang sudah TTD
+   * dilewati, kecuali `options.resetSigned` aktif (tanda tangan lama direset).
+   */
+  assignContractTemplate: (
+    templateId: string,
+    uids: string[],
+    options?: { resetSigned?: boolean }
+  ) => Promise<
+    | { ok: true; assigned: number; skipped: number; reset: number }
+    | { ok: false; error: string }
+  >;
   recordClockIn: (payload: ClockPayload) => AsyncResult<{ record: AttendanceRecord }>;
   recordClockOut: (payload: ClockPayload) => AsyncResult<{ record: AttendanceRecord }>;
   recordAssistedAttendance: (
@@ -473,6 +502,46 @@ interface HrisContextValue {
     requestId: string,
     department: ExitClearanceRequest['checklist'][number]['department']
   ) => Promise<void>;
+  /** Master barang inventaris (khusus HRD yang boleh menulis). */
+  addInventoryItem: (input: {
+    name: string;
+    category?: string;
+    unit?: string;
+    requiresReturn?: boolean;
+    notes?: string;
+  }) => AsyncResult<{ item: InventoryItem }>;
+  updateInventoryItem: (
+    id: string,
+    patch: Partial<
+      Pick<InventoryItem, 'name' | 'category' | 'unit' | 'requiresReturn' | 'active' | 'notes'>
+    >
+  ) => AsyncResult;
+  deleteInventoryItem: (id: string) => AsyncResult;
+  /** Serahkan barang ke karyawan (mencatat siapa, kapan, berapa, kondisi awal). */
+  assignEmployeeInventory: (input: {
+    uid: string;
+    itemId: string;
+    quantity?: number;
+    issuedDate?: string;
+    condition?: InventoryCondition;
+    notes?: string;
+  }) => AsyncResult<{ entry: EmployeeInventory }>;
+  updateEmployeeInventory: (
+    id: string,
+    patch: {
+      quantity?: number;
+      condition?: InventoryCondition;
+      status?: EmployeeInventoryStatus;
+      notes?: string;
+    }
+  ) => AsyncResult;
+  deleteEmployeeInventory: (id: string) => AsyncResult;
+  /** HRD memutuskan satu barang pada Exit Clearance: kembali/hilang/rusak. */
+  setExitAssetStatus: (
+    requestId: string,
+    inventoryId: string,
+    status: EmployeeInventoryStatus
+  ) => Promise<{ ok: boolean; error?: string }>;
   togglePatrolComplete: (scheduleId: string) => Promise<void>;
   reviewLeave: (
     id: string,
@@ -716,6 +785,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   const [overtimes, setOvertimes] = useState<OvertimeRequest[]>([]);
   const [shiftSwaps, setShiftSwaps] = useState<ShiftSwapRequest[]>([]);
   const [exitClearances, setExitClearances] = useState<ExitClearanceRequest[]>([]);
+  const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
+  const [employeeInventory, setEmployeeInventory] = useState<EmployeeInventory[]>([]);
   const [schedules, setSchedules] = useState<ScheduleEntry[]>([]);
   const [employeeDocuments, setEmployeeDocuments] = useState<
     Record<string, Partial<Record<EmployeeDocumentKind, string>>>
@@ -832,6 +903,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   const [employeeContracts, setEmployeeContracts] = useState<
     Record<string, EmployeeContractDocument>
   >(() => loadStoredRecord<Record<string, EmployeeContractDocument>>(LOCAL_EMPLOYEE_CONTRACTS_KEY, {}));
+  const [contractTemplates, setContractTemplates] = useState<ContractTemplate[]>(() =>
+    loadStoredArray<ContractTemplate>(LOCAL_CONTRACT_TEMPLATES_KEY, [])
+  );
   // Todo list tasks created by Supervisor / HRD
   const [todos, setTodos] = useState<TodoTask[]>(() => loadStoredArray<TodoTask>(LOCAL_TODOS_KEY, []));
   const [attendanceLocation, setAttendanceLocation] = useState<AttendanceLocationSetting>(() =>
@@ -1130,6 +1204,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     setOvertimes([]);
     setShiftSwaps([]);
     setExitClearances([]);
+    setInventoryItems([]);
+    setEmployeeInventory([]);
     setSchedules([]);
     setEmployeeDocuments({});
     setEmployeeDocumentMeta({});
@@ -1425,7 +1501,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       colName: string,
       setter: React.Dispatch<React.SetStateAction<T[]>>,
       sortFn: (a: T, b: T) => number,
-      supervised = false
+      supervised = false,
+      /** true = katalog global (semua peran membaca daftar yang sama). */
+      globalRead = false
     ) => {
       const readAll = (snap: { docs: Array<{ id: string; data: () => unknown }> }) =>
         snap.docs.map((d) => ({ id: d.id, ...(d.data() as object) }) as T);
@@ -1435,6 +1513,17 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         setter(items);
       };
       const onError = (err: unknown) => handleFirestoreError(err, OperationType.LIST, colName);
+
+      if (globalRead) {
+        unsubs.push(
+          onSnapshot(
+            collection(db, colName),
+            (snap) => emit([readAll(snap)]),
+            onError
+          )
+        );
+        return;
+      }
 
       if (scope === 'all') {
         unsubs.push(
@@ -1535,6 +1624,21 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       setExitClearances,
       (a, b) => b.createdLabel.localeCompare(a.createdLabel),
       true
+    );
+    bindCollection<InventoryItem>(
+      'inventoryItems',
+      setInventoryItems,
+      (a, b) => a.name.localeCompare(b.name),
+      false,
+      true
+    );
+    bindCollection<EmployeeInventory>(
+      'employeeInventory',
+      setEmployeeInventory,
+      (a, b) =>
+        `${a.status === 'Dipegang' ? '0' : '1'}_${a.employeeName}_${a.itemName}`.localeCompare(
+          `${b.status === 'Dipegang' ? '0' : '1'}_${b.employeeName}_${b.itemName}`
+        )
     );
     bindCollection<ScheduleEntry>(
       'schedules',
@@ -1651,6 +1755,18 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
               introText: data.introText ?? '',
               clauses: data.clauses.filter((c): c is string => typeof c === 'string'),
               notes: data.notes ?? '',
+              templateId: data.templateId || undefined,
+              templateTitle: data.templateTitle ?? '',
+              contractType:
+                data.contractType === 'PKO' || data.contractType === 'PKWTT'
+                  ? data.contractType
+                  : 'PKWT',
+              assignedAt: data.assignedAt ?? '',
+              assignedBy: data.assignedBy ?? '',
+              signatureDataUrl: data.signatureDataUrl ?? '',
+              consentAt: data.consentAt ?? '',
+              signedAt: data.signedAt ?? '',
+              updatedAt: data.updatedAt,
             };
           }
           setEmployeeContracts(next);
@@ -1661,6 +1777,45 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         }
       )
     );
+
+    // Template kontrak buatan HRD (/contractTemplates). Karyawan tidak perlu
+    // membaca katalog template; isi dokumen sudah disalin ke kontrak masing-masing
+    // saat distribusi, sehingga listener ini hanya dipasang pada sesi HRD.
+    if (isHrdSession) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'contractTemplates'),
+          (snap) => {
+            const next: ContractTemplate[] = [];
+            for (const docSnap of snap.docs) {
+              const data = docSnap.data() as Partial<ContractTemplate>;
+              if (!data.title || !data.contractNumber || !Array.isArray(data.clauses)) continue;
+              next.push({
+                id: data.id ?? docSnap.id,
+                title: data.title,
+                contractType:
+                  data.contractType === 'PKO' || data.contractType === 'PKWTT'
+                    ? data.contractType
+                    : 'PKWT',
+                contractNumber: data.contractNumber,
+                introText: data.introText ?? '',
+                clauses: data.clauses.filter((c): c is string => typeof c === 'string'),
+                notes: data.notes ?? '',
+                createdBy: data.createdBy ?? '',
+                createdAt: data.createdAt ?? '',
+                updatedAt: data.updatedAt ?? '',
+              });
+            }
+            next.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+            setContractTemplates(next);
+            saveStoredJson(LOCAL_CONTRACT_TEMPLATES_KEY, next);
+          },
+          (err) => {
+            console.warn('Sinkronisasi /contractTemplates memakai cache lokal:', err);
+          }
+        )
+      );
+    }
 
     // Pengaturan lokasi & radius presensi (/appSettings/attendance_location)
     unsubs.push(
@@ -3253,56 +3408,136 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const signContract: HrisContextValue['signContract'] = async (uid) => {
+  const signContract: HrisContextValue['signContract'] = async (uid, signatureDataUrl) => {
     const nowWib = getWibComponents(new Date());
     const signedAt = sanitizeString(`${nowWib.isoDate} ${nowWib.timeShort} WIB`, 40);
+    const signature = signatureDataUrl.trim();
 
-    if (!isFirebaseSynced) {
-      setEmployees((prev) =>
-        prev.map((e) =>
-          e.uid === uid ? { ...e, contractSigned: true, contractSignedAt: signedAt } : e
-        )
-      );
-      return { ok: true };
+    const existingDoc = employeeContracts[uid];
+    if (!existingDoc) {
+      return {
+        ok: false,
+        error: 'Dokumen kontrak belum ditetapkan HRD. Hubungi Admin HRD terlebih dahulu.',
+      };
+    }
+    if (
+      signature.length === 0 ||
+      signature.length > 700_000 ||
+      !signature.startsWith('data:image/png;base64,')
+    ) {
+      return { ok: false, error: 'Tanda tangan tidak valid. Silakan coret ulang tanda tangan.' };
     }
 
-    // Karyawan tidak punya policy UPDATE pada tabel employees (hanya HRD/supervisor).
-    // Tanda tangan sendiri karena itu lewat RPC SECURITY DEFINER yang hanya boleh
-    // mengubah kolom TTD milik user yang sedang login.
-    if (currentUser && currentUser.uid === uid && currentUser.role !== 'hrd') {
-      if (!supabase) return { ok: false, error: 'Supabase belum dikonfigurasi.' };
-      const { error } = await supabase.rpc('sign_my_contract');
-      if (error) {
-        console.error('Supabase RPC sign_my_contract gagal:', error);
-        return {
-          ok: false,
-          error:
-            'Gagal menyimpan tanda tangan kontrak. Pastikan fungsi sign_my_contract sudah dipasang di Supabase.',
-        };
-      }
-      setEmployees((prev) =>
-        prev.map((e) =>
-          e.uid === uid ? { ...e, contractSigned: true, contractSignedAt: signedAt } : e
-        )
-      );
-      return { ok: true };
-    }
-
-    try {
-      await updateDoc(doc(db, 'employees', uid), {
-        contractSigned: true,
-        contractSignedAt: signedAt,
-        updatedAt: serverTimestamp(),
+    const nextDoc: EmployeeContractDocument = {
+      ...existingDoc,
+      signatureDataUrl: signature,
+      consentAt: signedAt,
+      signedAt,
+      updatedAt: signedAt,
+    };
+    const applyLocalSignature = () => {
+      setEmployeeContracts((prev) => {
+        const updated = { ...prev, [uid]: nextDoc };
+        saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, updated);
+        return updated;
       });
       setEmployees((prev) =>
         prev.map((e) =>
           e.uid === uid ? { ...e, contractSigned: true, contractSignedAt: signedAt } : e
         )
       );
+    };
+
+    if (!isFirebaseSynced) {
+      applyLocalSignature();
+      return { ok: true };
+    }
+
+    // Karyawan tidak punya policy UPDATE pada tabel kontrak/employees. Tanda tangan
+    // sendiri karena itu lewat RPC SECURITY DEFINER yang juga mencatat consent_at.
+    if (currentUser && currentUser.uid === uid && currentUser.role !== 'hrd') {
+      if (!supabase) return { ok: false, error: 'Supabase belum dikonfigurasi.' };
+      const { error } = await supabase.rpc('submit_my_contract_signature', {
+        p_signature_data: signature,
+      });
+      if (error) {
+        console.error('Supabase RPC submit_my_contract_signature gagal:', error);
+        const missingFunction = error.code === 'PGRST202' || /could not find the function/i.test(error.message);
+        return {
+          ok: false,
+          error: missingFunction
+            ? 'Fungsi tanda tangan belum dipasang. Jalankan supabase/16-contract-templates-and-signatures.sql lalu coba lagi.'
+            : 'Gagal menyimpan tanda tangan kontrak. Periksa koneksi lalu coba lagi.',
+        };
+      }
+      applyLocalSignature();
+      return { ok: true };
+    }
+
+    try {
+      await updateDoc(doc(db, 'employeeContracts', uid), {
+        signatureDataUrl: signature,
+        consentAt: signedAt,
+        signedAt,
+      });
+      await updateDoc(doc(db, 'employees', uid), {
+        contractSigned: true,
+        contractSignedAt: signedAt,
+        updatedAt: serverTimestamp(),
+      });
+      applyLocalSignature();
       return { ok: true };
     } catch (err) {
       console.error('Firestore Error (signContract):', err);
       return { ok: false, error: 'Gagal menyimpan tanda tangan kontrak. Periksa koneksi lalu coba lagi.' };
+    }
+  };
+
+  const resetContractSignature: HrisContextValue['resetContractSignature'] = async (uid) => {
+    if (!currentUser || currentUser.role !== 'hrd') {
+      return { ok: false, error: 'Hanya Admin HRD yang dapat mereset tanda tangan kontrak.' };
+    }
+    const nowWib = getWibComponents(new Date());
+    const stamp = `${nowWib.isoDate} ${nowWib.timeShort} WIB`;
+    const existingDoc = employeeContracts[uid];
+
+    if (existingDoc) {
+      const nextDoc: EmployeeContractDocument = {
+        ...existingDoc,
+        signatureDataUrl: '',
+        consentAt: '',
+        signedAt: '',
+        updatedAt: stamp,
+      };
+      setEmployeeContracts((prev) => {
+        const updated = { ...prev, [uid]: nextDoc };
+        saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, updated);
+        return updated;
+      });
+    }
+    setEmployees((prev) =>
+      prev.map((e) => (e.uid === uid ? { ...e, contractSigned: false, contractSignedAt: '' } : e))
+    );
+
+    if (!isFirebaseSynced) return { ok: true };
+
+    try {
+      if (existingDoc) {
+        await updateDoc(doc(db, 'employeeContracts', uid), {
+          signatureDataUrl: '',
+          consentAt: '',
+          signedAt: '',
+        });
+      }
+      await updateDoc(doc(db, 'employees', uid), {
+        contractSigned: false,
+        contractSignedAt: '',
+        updatedAt: serverTimestamp(),
+      });
+      return { ok: true };
+    } catch (err) {
+      console.error('Firestore Error (resetContractSignature):', err);
+      return { ok: false, error: 'Gagal mereset tanda tangan kontrak. Periksa koneksi lalu coba lagi.' };
     }
   };
 
@@ -3317,9 +3552,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     const introText = sanitizeString(input.introText, 600);
     const notes = sanitizeString(input.notes, 500);
     const clauses = input.clauses
-      .map((c) => sanitizeString(c, 1000))
+      .map((c) => sanitizeString(c, 4000))
       .filter((c) => c.length >= 5)
-      .slice(0, 15);
+      .slice(0, 40);
 
     if (contractNumber.length < 3) {
       return { ok: false, error: 'Nomor surat kontrak minimal 3 karakter.' };
@@ -3331,12 +3566,26 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, error: 'Minimal harus ada 1 pasal perjanjian (minimal 5 karakter).' };
     }
 
+    const previous = employeeContracts[uid];
+    const contentChanged =
+      Boolean(previous) &&
+      (previous.contractNumber !== contractNumber ||
+        previous.introText !== introText ||
+        previous.notes !== notes ||
+        previous.clauses.length !== clauses.length ||
+        previous.clauses.some((clause, idx) => clause !== clauses[idx]));
+    const resetSigned = contentChanged && Boolean(previous?.signedAt);
+
     const nextDoc: EmployeeContractDocument = {
+      ...(previous ?? {}),
       uid,
       contractNumber,
       introText,
       clauses,
       notes,
+      signatureDataUrl: resetSigned ? '' : (previous?.signatureDataUrl ?? ''),
+      consentAt: resetSigned ? '' : (previous?.consentAt ?? ''),
+      signedAt: resetSigned ? '' : (previous?.signedAt ?? ''),
     };
 
     setEmployeeContracts((prev) => {
@@ -3344,6 +3593,11 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, updated);
       return updated;
     });
+    if (resetSigned) {
+      setEmployees((prev) =>
+        prev.map((e) => (e.uid === uid ? { ...e, contractSigned: false, contractSignedAt: '' } : e))
+      );
+    }
 
     if (!isFirebaseSynced) {
       return { ok: true };
@@ -3354,10 +3608,221 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         ...nextDoc,
         updatedAt: serverTimestamp(),
       });
+      if (resetSigned) {
+        await updateDoc(doc(db, 'employees', uid), {
+          contractSigned: false,
+          contractSignedAt: '',
+          updatedAt: serverTimestamp(),
+        });
+      }
       return { ok: true };
     } catch (err) {
       console.warn('Simpan /employeeContracts ke Firestore gagal, tersimpan lokal:', err);
       return { ok: true, localOnly: true };
+    }
+  };
+
+  const saveContractTemplate: HrisContextValue['saveContractTemplate'] = async (input) => {
+    if (!currentUser || currentUser.role !== 'hrd') {
+      return { ok: false, error: 'Hanya Admin HRD yang dapat membuat template kontrak.' };
+    }
+    const title = sanitizeString(input.title, 160);
+    const contractNumber = sanitizeString(input.contractNumber, 80);
+    const introText = sanitizeString(input.introText, 600);
+    const notes = sanitizeString(input.notes, 500);
+    const clauses = input.clauses
+      .map((c) => sanitizeString(c, 4000))
+      .filter((c) => c.length >= 5)
+      .slice(0, 40);
+    if (title.length < 3) return { ok: false, error: 'Nama template minimal 3 karakter.' };
+    if (contractNumber.length < 3) {
+      return { ok: false, error: 'Nomor surat template minimal 3 karakter.' };
+    }
+    if (introText.length < 5) {
+      return { ok: false, error: 'Kalimat pembuka template minimal 5 karakter.' };
+    }
+    if (clauses.length === 0) {
+      return { ok: false, error: 'Minimal harus ada 1 pasal template (minimal 5 karakter).' };
+    }
+
+    const nowWib = getWibComponents(new Date());
+    const stamp = `${nowWib.isoDate} ${nowWib.timeShort} WIB`;
+    const id =
+      input.id?.trim() ||
+      (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `tpl-${crypto.randomUUID()}`
+        : `tpl-${Date.now().toString(36)}`);
+    const previous = contractTemplates.find((item) => item.id === id);
+    const template: ContractTemplate = {
+      id,
+      title,
+      contractType:
+        input.contractType === 'PKO' || input.contractType === 'PKWTT'
+          ? input.contractType
+          : 'PKWT',
+      contractNumber,
+      introText,
+      clauses,
+      notes,
+      createdBy: previous?.createdBy || currentUser.name || 'HRD',
+      createdAt: previous?.createdAt || stamp,
+      updatedAt: stamp,
+    };
+
+    setContractTemplates((prev) => {
+      const exists = prev.some((item) => item.id === id);
+      const updated = exists
+        ? prev.map((item) => (item.id === id ? template : item))
+        : [template, ...prev];
+      saveStoredJson(LOCAL_CONTRACT_TEMPLATES_KEY, updated);
+      return updated;
+    });
+
+    if (!isFirebaseSynced) return { ok: true, template };
+
+    try {
+      await setDoc(doc(db, 'contractTemplates', id), {
+        ...template,
+        updatedAt: serverTimestamp(),
+      });
+      return { ok: true, template };
+    } catch (err) {
+      console.warn('Simpan /contractTemplates ke Firestore gagal, tersimpan lokal:', err);
+      return { ok: true, template, localOnly: true };
+    }
+  };
+
+  const deleteContractTemplate: HrisContextValue['deleteContractTemplate'] = async (id) => {
+    if (!currentUser || currentUser.role !== 'hrd') {
+      return { ok: false, error: 'Hanya Admin HRD yang dapat menghapus template kontrak.' };
+    }
+    setContractTemplates((prev) => {
+      const updated = prev.filter((item) => item.id !== id);
+      saveStoredJson(LOCAL_CONTRACT_TEMPLATES_KEY, updated);
+      return updated;
+    });
+    if (!isFirebaseSynced) return { ok: true };
+    try {
+      await deleteDoc(doc(db, 'contractTemplates', id));
+      return { ok: true };
+    } catch (err) {
+      console.error('Hapus /contractTemplates gagal:', err);
+      return { ok: false, error: 'Gagal menghapus template dari server.' };
+    }
+  };
+
+  const assignContractTemplate: HrisContextValue['assignContractTemplate'] = async (
+    templateId,
+    uids,
+    options
+  ) => {
+    if (!currentUser || currentUser.role !== 'hrd') {
+      return { ok: false, error: 'Hanya Admin HRD yang dapat menyebarkan template kontrak.' };
+    }
+    const template = contractTemplates.find((item) => item.id === templateId);
+    if (!template) return { ok: false, error: 'Template tidak ditemukan.' };
+
+    const targets = employees.filter(
+      (emp) => emp.active !== false && uids.includes(emp.uid)
+    );
+    if (targets.length === 0) {
+      return { ok: false, error: 'Pilih minimal satu karyawan aktif untuk menerima template.' };
+    }
+
+    const nowWib = getWibComponents(new Date());
+    const stamp = `${nowWib.isoDate} ${nowWib.timeShort} WIB`;
+    const assignedBy = currentUser.name || 'HRD';
+    const resetSigned = Boolean(options?.resetSigned);
+    const nextContracts: Record<string, EmployeeContractDocument> = { ...employeeContracts };
+    const assignedUids: string[] = [];
+    const resetUids: string[] = [];
+    let skipped = 0;
+
+    for (const emp of targets) {
+      const existing = employeeContracts[emp.uid];
+      const wasSigned = Boolean(existing?.signedAt) || emp.contractSigned;
+      if (wasSigned && !resetSigned) {
+        skipped += 1;
+        continue;
+      }
+      if (wasSigned) resetUids.push(emp.uid);
+      const baseNumber = template.contractNumber.trim();
+      const contractNumber = sanitizeString(
+        baseNumber.includes(emp.nik) ? baseNumber : `${baseNumber}/${emp.nik}`,
+        80
+      );
+      nextContracts[emp.uid] = {
+        uid: emp.uid,
+        contractNumber,
+        introText: template.introText,
+        clauses: [...template.clauses],
+        notes: template.notes,
+        templateId: template.id,
+        templateTitle: template.title,
+        contractType: template.contractType,
+        assignedAt: stamp,
+        assignedBy,
+        signatureDataUrl: '',
+        consentAt: '',
+        signedAt: '',
+        updatedAt: stamp,
+      };
+      assignedUids.push(emp.uid);
+    }
+
+    if (assignedUids.length === 0) {
+      return {
+        ok: false,
+        error: 'Semua karyawan yang dipilih sudah menandatangani kontrak. Reset TTD mereka lebih dulu bila ingin menyebarkan ulang.',
+      };
+    }
+
+    setEmployeeContracts(nextContracts);
+    saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, nextContracts);
+    if (resetUids.length > 0) {
+      const resetSet = new Set(resetUids);
+      setEmployees((prev) =>
+        prev.map((emp) =>
+          resetSet.has(emp.uid) ? { ...emp, contractSigned: false, contractSignedAt: '' } : emp
+        )
+      );
+    }
+    if (!isFirebaseSynced) {
+      return {
+        ok: true,
+        assigned: assignedUids.length,
+        skipped,
+        reset: resetUids.length,
+      };
+    }
+
+    try {
+      for (const uid of assignedUids) {
+        await setDoc(doc(db, 'employeeContracts', uid), {
+          ...nextContracts[uid],
+          updatedAt: serverTimestamp(),
+        });
+      }
+      for (const uid of resetUids) {
+        await updateDoc(doc(db, 'employees', uid), {
+          contractSigned: false,
+          contractSignedAt: '',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return {
+        ok: true,
+        assigned: assignedUids.length,
+        skipped,
+        reset: resetUids.length,
+      };
+    } catch (err) {
+      console.error('Distribusi /contractTemplates gagal:', err);
+      return {
+        ok: false,
+        error:
+          'Sebagian kontrak gagal disimpan ke server. Jalankan migrasi 16 lalu sebarkan ulang; data yang sudah tersimpan lokal akan disinkronkan saat penyebaran ulang.',
+      };
     }
   };
 
@@ -4342,6 +4807,20 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     }
     const nowWib = getWibComponents(new Date());
     const id = `ex_${Date.now()}`;
+    const assets: ExitClearanceAsset[] = employeeInventory
+      .filter((entry) => entry.uid === currentUser.uid && entry.status === 'Dipegang')
+      .map((entry) => ({
+        inventoryId: entry.id,
+        itemName: entry.itemName,
+        category: entry.category,
+        unit: entry.unit,
+        quantity: entry.quantity,
+        requiresReturn: entry.requiresReturn,
+        status: entry.status,
+        checkedAt: '',
+        checkedBy: '',
+        note: entry.notes,
+      }));
     const item: ExitClearanceRequest = {
       id,
       uid: currentUser.uid,
@@ -4352,6 +4831,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       supervisorUid: currentUser.supervisorUid ?? '',
       lastWorkingDate: input.lastWorkingDate,
       reason,
+      assets,
       checklist: [
         { department: 'HRD', task: 'Pengembalian ID Card & dokumen kepegawaian', cleared: false },
         { department: 'Operasional', task: 'Serah terima tugas & berita acara area', cleared: false },
@@ -4378,7 +4858,11 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return { ok: true };
     } catch (err) {
       console.error('Firestore Error (submitExitClearance):', err);
-      return { ok: false, error: 'Gagal mengirim pengajuan exit clearance. Periksa koneksi lalu coba lagi.' };
+      return {
+        ok: false,
+        error:
+          'Gagal mengirim pengajuan exit clearance. Pastikan migrasi supabase/17-employee-inventory.sql sudah dijalankan, lalu coba lagi.',
+      };
     }
   };
 
@@ -4409,6 +4893,326 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const addInventoryItem: HrisContextValue['addInventoryItem'] = async (input) => {
+    if (!currentUser || currentUser.role !== 'hrd') {
+      return { ok: false, error: 'Hanya Admin HRD yang dapat menambah master barang.' };
+    }
+    const name = sanitizeString(input.name, 120);
+    if (name.length < 2) {
+      return { ok: false, error: 'Nama barang minimal 2 karakter.' };
+    }
+    const nowWib = getWibComponents(new Date());
+    const item: InventoryItem = {
+      id: `invi_${Date.now()}`,
+      name,
+      category: sanitizeString(input.category ?? 'Lainnya', 40) || 'Lainnya',
+      unit: sanitizeString(input.unit ?? 'pcs', 20) || 'pcs',
+      requiresReturn: input.requiresReturn !== false,
+      active: true,
+      notes: sanitizeString(input.notes ?? '', 300),
+      createdBy: sanitizeString(currentUser.name, 120),
+      createdLabel: `${nowWib.isoDate} ${nowWib.timeShort} WIB`,
+    };
+
+    if (!isFirebaseSynced) {
+      setInventoryItems((prev) => [item, ...prev]);
+      return { ok: true, item };
+    }
+
+    try {
+      await setDoc(doc(db, 'inventoryItems', item.id), {
+        ...item,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return { ok: true, item };
+    } catch (err) {
+      console.error('Supabase Error (addInventoryItem):', err);
+      return { ok: false, error: 'Gagal menyimpan master barang. Periksa migrasi 17 lalu coba lagi.' };
+    }
+  };
+
+  const updateInventoryItem: HrisContextValue['updateInventoryItem'] = async (id, patch) => {
+    if (!currentUser || currentUser.role !== 'hrd') {
+      return { ok: false, error: 'Hanya Admin HRD yang dapat mengubah master barang.' };
+    }
+    const existing = inventoryItems.find((item) => item.id === id);
+    if (!existing) return { ok: false, error: 'Barang tidak ditemukan.' };
+
+    const clean: Partial<
+      Pick<InventoryItem, 'name' | 'category' | 'unit' | 'requiresReturn' | 'active' | 'notes'>
+    > = {};
+    if (patch.name !== undefined) {
+      const name = sanitizeString(patch.name, 120);
+      if (name.length < 2) return { ok: false, error: 'Nama barang minimal 2 karakter.' };
+      clean.name = name;
+    }
+    if (patch.category !== undefined) clean.category = sanitizeString(patch.category, 40) || 'Lainnya';
+    if (patch.unit !== undefined) clean.unit = sanitizeString(patch.unit, 20) || 'pcs';
+    if (patch.requiresReturn !== undefined) clean.requiresReturn = Boolean(patch.requiresReturn);
+    if (patch.active !== undefined) clean.active = Boolean(patch.active);
+    if (patch.notes !== undefined) clean.notes = sanitizeString(patch.notes, 300);
+
+    if (!isFirebaseSynced) {
+      setInventoryItems((prev) => prev.map((item) => (item.id === id ? { ...item, ...clean } : item)));
+      return { ok: true };
+    }
+
+    try {
+      await updateDoc(doc(db, 'inventoryItems', id), {
+        ...clean,
+        updatedAt: serverTimestamp(),
+      });
+      return { ok: true };
+    } catch (err) {
+      console.error('Supabase Error (updateInventoryItem):', err);
+      return { ok: false, error: 'Gagal memperbarui master barang.' };
+    }
+  };
+
+  const deleteInventoryItem: HrisContextValue['deleteInventoryItem'] = async (id) => {
+    if (!currentUser || currentUser.role !== 'hrd') {
+      return { ok: false, error: 'Hanya Admin HRD yang dapat menghapus master barang.' };
+    }
+    if (!isFirebaseSynced) {
+      setInventoryItems((prev) => prev.filter((item) => item.id !== id));
+      return { ok: true };
+    }
+    try {
+      await deleteDoc(doc(db, 'inventoryItems', id));
+      return { ok: true };
+    } catch (err) {
+      console.error('Supabase Error (deleteInventoryItem):', err);
+      return { ok: false, error: 'Gagal menghapus master barang.' };
+    }
+  };
+
+  const assignEmployeeInventory: HrisContextValue['assignEmployeeInventory'] = async (input) => {
+    if (!currentUser || currentUser.role !== 'hrd') {
+      return { ok: false, error: 'Hanya Admin HRD yang dapat mencatat serah terima barang.' };
+    }
+    const employee = employees.find((emp) => emp.uid === input.uid);
+    if (!employee) return { ok: false, error: 'Karyawan tidak ditemukan.' };
+    const master = inventoryItems.find((item) => item.id === input.itemId);
+    if (!master) return { ok: false, error: 'Jenis barang tidak ditemukan pada master.' };
+    const quantity = Math.trunc(input.quantity ?? 1);
+    if (!Number.isFinite(quantity) || quantity < 1 || quantity > 999) {
+      return { ok: false, error: 'Jumlah barang harus 1–999.' };
+    }
+    const condition: InventoryCondition =
+      input.condition === 'Rusak Ringan' || input.condition === 'Rusak Berat'
+        ? input.condition
+        : 'Baik';
+    const nowWib = getWibComponents(new Date());
+    const issuedDate = /^\d{4}-\d{2}-\d{2}$/.test(input.issuedDate ?? '')
+      ? String(input.issuedDate)
+      : nowWib.isoDate;
+    const entry: EmployeeInventory = {
+      id: `empi_${input.uid}_${Date.now()}`,
+      uid: employee.uid,
+      nik: employee.nik,
+      employeeName: employee.name,
+      itemId: master.id,
+      itemName: master.name,
+      category: master.category,
+      unit: master.unit,
+      requiresReturn: master.requiresReturn,
+      quantity,
+      issuedDate,
+      condition,
+      status: 'Dipegang',
+      returnedAt: '',
+      notes: sanitizeString(input.notes ?? '', 300),
+      recordedBy: sanitizeString(currentUser.name, 120),
+      createdLabel: `${nowWib.isoDate} ${nowWib.timeShort} WIB`,
+    };
+
+    if (!isFirebaseSynced) {
+      setEmployeeInventory((prev) => [entry, ...prev]);
+      return { ok: true, entry };
+    }
+
+    try {
+      await setDoc(doc(db, 'employeeInventory', entry.id), {
+        ...entry,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return { ok: true, entry };
+    } catch (err) {
+      console.error('Supabase Error (assignEmployeeInventory):', err);
+      return { ok: false, error: 'Gagal menyimpan serah terima barang.' };
+    }
+  };
+
+  const updateEmployeeInventory: HrisContextValue['updateEmployeeInventory'] = async (id, patch) => {
+    if (!currentUser || currentUser.role !== 'hrd') {
+      return { ok: false, error: 'Hanya Admin HRD yang dapat mengubah inventaris karyawan.' };
+    }
+    const existing = employeeInventory.find((entry) => entry.id === id);
+    if (!existing) return { ok: false, error: 'Catatan inventaris tidak ditemukan.' };
+    if (
+      patch.status !== undefined &&
+      patch.status !== 'Dipegang' &&
+      patch.status !== 'Dikembalikan' &&
+      patch.status !== 'Hilang' &&
+      patch.status !== 'Rusak'
+    ) {
+      return { ok: false, error: 'Status barang tidak valid.' };
+    }
+    if (
+      patch.condition !== undefined &&
+      patch.condition !== 'Baik' &&
+      patch.condition !== 'Rusak Ringan' &&
+      patch.condition !== 'Rusak Berat'
+    ) {
+      return { ok: false, error: 'Kondisi barang tidak valid.' };
+    }
+    const quantity =
+      patch.quantity === undefined ? existing.quantity : Math.trunc(Number(patch.quantity));
+    if (!Number.isFinite(quantity) || quantity < 1 || quantity > 999) {
+      return { ok: false, error: 'Jumlah barang harus 1–999.' };
+    }
+    const nowWib = getWibComponents(new Date());
+    const stamp = `${nowWib.isoDate} ${nowWib.timeShort} WIB`;
+    const nextStatus = patch.status ?? existing.status;
+    const returnedAt =
+      patch.status === undefined
+        ? existing.returnedAt
+        : nextStatus === 'Dipegang'
+          ? ''
+          : existing.returnedAt || stamp;
+    const nextPatch = {
+      ...(patch.quantity === undefined ? {} : { quantity }),
+      ...(patch.condition === undefined ? {} : { condition: patch.condition }),
+      ...(patch.status === undefined ? {} : { status: nextStatus }),
+      ...(patch.notes === undefined ? {} : { notes: sanitizeString(patch.notes, 300) }),
+      returnedAt,
+    };
+
+    if (!isFirebaseSynced) {
+      setEmployeeInventory((prev) =>
+        prev.map((entry) => (entry.id === id ? { ...entry, ...nextPatch } : entry))
+      );
+      return { ok: true };
+    }
+
+    try {
+      await updateDoc(doc(db, 'employeeInventory', id), {
+        ...nextPatch,
+        updatedAt: serverTimestamp(),
+      });
+      return { ok: true };
+    } catch (err) {
+      console.error('Supabase Error (updateEmployeeInventory):', err);
+      return { ok: false, error: 'Gagal memperbarui inventaris karyawan.' };
+    }
+  };
+
+  const deleteEmployeeInventory: HrisContextValue['deleteEmployeeInventory'] = async (id) => {
+    if (!currentUser || currentUser.role !== 'hrd') {
+      return { ok: false, error: 'Hanya Admin HRD yang dapat menghapus inventaris karyawan.' };
+    }
+    if (!isFirebaseSynced) {
+      setEmployeeInventory((prev) => prev.filter((entry) => entry.id !== id));
+      return { ok: true };
+    }
+    try {
+      await deleteDoc(doc(db, 'employeeInventory', id));
+      return { ok: true };
+    } catch (err) {
+      console.error('Supabase Error (deleteEmployeeInventory):', err);
+      return { ok: false, error: 'Gagal menghapus inventaris karyawan.' };
+    }
+  };
+
+  const setExitAssetStatus: HrisContextValue['setExitAssetStatus'] = async (
+    requestId,
+    inventoryId,
+    status
+  ) => {
+    if (!currentUser || currentUser.role !== 'hrd') {
+      return { ok: false, error: 'Hanya Admin HRD yang dapat memeriksa barang Exit Clearance.' };
+    }
+    const target = exitClearances.find((entry) => entry.id === requestId);
+    if (!target) return { ok: false, error: 'Pengajuan Exit Clearance tidak ditemukan.' };
+    if (target.status !== 'Menunggu') {
+      return { ok: false, error: 'Exit Clearance ini sudah diputuskan dan tidak bisa diubah.' };
+    }
+    if (status !== 'Dipegang' && status !== 'Dikembalikan' && status !== 'Hilang' && status !== 'Rusak') {
+      return { ok: false, error: 'Status barang tidak valid.' };
+    }
+
+    const entry = employeeInventory.find((item) => item.id === inventoryId);
+    const currentAssets = Array.isArray(target.assets) ? target.assets : [];
+    const existingAsset = currentAssets.find((asset) => asset.inventoryId === inventoryId);
+    if (!existingAsset && !entry) {
+      return { ok: false, error: 'Barang tidak ditemukan pada inventaris karyawan.' };
+    }
+    const nowWib = getWibComponents(new Date());
+    const stamp = `${nowWib.isoDate} ${nowWib.timeShort} WIB`;
+    const asset: ExitClearanceAsset = existingAsset
+      ? {
+          ...existingAsset,
+          status,
+          checkedAt: status === 'Dipegang' ? '' : stamp,
+          checkedBy: status === 'Dipegang' ? '' : currentUser.name,
+        }
+      : {
+          inventoryId: inventoryId,
+          itemName: entry?.itemName ?? '',
+          category: entry?.category ?? 'Lainnya',
+          unit: entry?.unit ?? 'pcs',
+          quantity: entry?.quantity ?? 1,
+          requiresReturn: entry?.requiresReturn !== false,
+          status,
+          checkedAt: status === 'Dipegang' ? '' : stamp,
+          checkedBy: status === 'Dipegang' ? '' : currentUser.name,
+          note: entry?.notes ?? '',
+        };
+    const nextAssets = existingAsset
+      ? currentAssets.map((item) => (item.inventoryId === inventoryId ? asset : item))
+      : [...currentAssets, asset];
+
+    if (!isFirebaseSynced) {
+      setExitClearances((prev) =>
+        prev.map((item) => (item.id === requestId ? { ...item, assets: nextAssets } : item))
+      );
+      if (entry) {
+        setEmployeeInventory((prev) =>
+          prev.map((item) =>
+            item.id === entry.id
+              ? {
+                  ...item,
+                  status,
+                  returnedAt: status === 'Dipegang' ? '' : item.returnedAt || stamp,
+                }
+              : item
+          )
+        );
+      }
+      return { ok: true };
+    }
+
+    try {
+      if (entry) {
+        await updateDoc(doc(db, 'employeeInventory', entry.id), {
+          status,
+          returnedAt: status === 'Dipegang' ? '' : entry.returnedAt || stamp,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await updateDoc(doc(db, 'exitClearances', requestId), {
+        assets: nextAssets,
+        updatedAt: serverTimestamp(),
+      });
+      return { ok: true };
+    } catch (err) {
+      console.error('Supabase Error (setExitAssetStatus):', err);
+      return { ok: false, error: 'Gagal menyimpan status barang Exit Clearance.' };
     }
   };
 
@@ -4927,6 +5731,25 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       throw new Error('Anda tidak berhak memutuskan exit clearance ini.');
     }
     const reviewer = sanitizeString(currentUser?.name ?? 'HRD', 100);
+    if (status === 'Disetujui') {
+      const pendingReturns = new Map<string, string>();
+      for (const asset of Array.isArray(target.assets) ? target.assets : []) {
+        if (asset.requiresReturn && asset.status === 'Dipegang') {
+          pendingReturns.set(asset.inventoryId, asset.itemName);
+        }
+      }
+      for (const entry of employeeInventory) {
+        if (entry.uid === target.uid && entry.requiresReturn && entry.status === 'Dipegang') {
+          pendingReturns.set(entry.id, entry.itemName);
+        }
+      }
+      if (pendingReturns.size > 0) {
+        const examples = [...pendingReturns.values()].slice(0, 3).join(', ');
+        throw new Error(
+          `Masih ada ${pendingReturns.size} barang wajib dikembalikan${examples ? `: ${examples}` : ''}. Selesaikan inventaris terlebih dahulu.`
+        );
+      }
+    }
     const nextChecklist =
       status === 'Disetujui'
         ? target.checklist.map((item) => ({ ...item, cleared: true }))
@@ -5216,6 +6039,10 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           'exitClearances',
           exitClearances.filter((e) => e.uid === uid).map((e) => e.id)
         );
+        await deleteIds(
+          'employeeInventory',
+          employeeInventory.filter((entry) => entry.uid === uid).map((entry) => entry.id)
+        );
         await deleteDoc(doc(db, 'userPayrollConfigs', uid)).catch(() => undefined);
         await deleteIds(
           'todos',
@@ -5273,6 +6100,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     setOvertimes((prev) => prev.filter((o) => o.uid !== uid));
     setShiftSwaps((prev) => prev.filter((s) => s.uid !== uid && s.targetUid !== uid));
     setExitClearances((prev) => prev.filter((e) => e.uid !== uid));
+    setEmployeeInventory((prev) => prev.filter((entry) => entry.uid !== uid));
 
     const nextComponents = payslipComponents.filter(
       (c) => !(c.scope === 'employee' && c.employeeUid === uid)
@@ -6415,12 +7243,15 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       await wipeCollection('overtimes', overtimes.map((o) => o.id));
       await wipeCollection('shiftSwaps', shiftSwaps.map((s) => s.id));
       await wipeCollection('exitClearances', exitClearances.map((e) => e.id));
+      await wipeCollection('employeeInventory', employeeInventory.map((entry) => entry.id));
+      await wipeCollection('inventoryItems', inventoryItems.map((item) => item.id));
       await wipeCollection('schedules', schedules.map((s) => s.id));
       const docIds = Object.entries(employeeDocuments).flatMap(([uid, kinds]) =>
         (['ktp', 'kk'] as const).filter((k) => Boolean(kinds[k])).map((k) => `${uid}_${k}`)
       );
       await wipeCollection('employeeDocuments', docIds);
       await wipeCollection('employeeContracts', Object.keys(employeeContracts));
+      await wipeCollection('contractTemplates', contractTemplates.map((t) => t.id));
       await wipeCollection('employeeProfiles', Object.keys(employeePersonal));
       await wipeCollection('periodIncomes', []);
       await wipeCollection('payrollPayouts', []);
@@ -6460,6 +7291,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     saveStoredJson(LOCAL_PAYSLIP_COMPONENTS_KEY, []);
     saveStoredJson(LOCAL_USER_PAYROLL_CONFIGS_KEY, {});
     saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, {});
+    saveStoredJson(LOCAL_CONTRACT_TEMPLATES_KEY, []);
     saveStoredJson(LOCAL_TODOS_KEY, []);
     try {
       localStorage.removeItem(LOCAL_PAYROLL_SETTINGS_KEY);
@@ -6486,6 +7318,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     setPayrollSettings(DEFAULT_PAYROLL_SETTINGS);
     setUserPayrollConfigs({});
     setEmployeeContracts({});
+    setContractTemplates([]);
     setTodos([]);
     setLocalPhotos({});
     setAttendance([]);
@@ -6493,6 +7326,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     setOvertimes([]);
     setShiftSwaps([]);
     setExitClearances([]);
+    setInventoryItems([]);
+    setEmployeeInventory([]);
     setSchedules([]);
     setEmployeeDocuments({});
     setEmployeePersonal({});
@@ -6964,6 +7799,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     overtimes,
     shiftSwaps,
     exitClearances,
+    inventoryItems,
+    employeeInventory,
     schedules,
     localPhotos,
     wibNow,
@@ -6998,8 +7835,13 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     validateEmployeeDocument,
     deleteEmployeeDocument,
     signContract,
+    resetContractSignature,
     employeeContracts,
     saveEmployeeContractDocument,
+    contractTemplates,
+    saveContractTemplate,
+    deleteContractTemplate,
+    assignContractTemplate,
     recordClockIn,
     recordClockOut,
     recordAssistedAttendance,
@@ -7009,6 +7851,13 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     reviewShiftSwapPeer,
     submitExitClearance,
     toggleExitChecklistItem,
+    addInventoryItem,
+    updateInventoryItem,
+    deleteInventoryItem,
+    assignEmployeeInventory,
+    updateEmployeeInventory,
+    deleteEmployeeInventory,
+    setExitAssetStatus,
     togglePatrolComplete,
     reviewLeave,
     reviewOvertime,

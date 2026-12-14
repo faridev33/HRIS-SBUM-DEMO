@@ -305,13 +305,46 @@ export interface Employee extends EmployeePersonalData {
   photoUrl?: string;
 }
 
-/** Konten surat dan pasal-pasal perjanjian kerja (PKO/PKWT/PKWTT) per karyawan. */
+/** Template PKO/PKWT/PKWTT buatan HRD yang dapat disebarkan ke banyak karyawan. */
+export interface ContractTemplate {
+  id: string;
+  title: string;
+  contractType: Employee['contractType'];
+  contractNumber: string;
+  introText: string;
+  clauses: string[];
+  notes: string;
+  createdBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/** Input pembuatan/perubahan template; `id` kosong berarti template baru. */
+export type ContractTemplateInput = Omit<
+  ContractTemplate,
+  'id' | 'createdBy' | 'createdAt' | 'updatedAt'
+> & { id?: string };
+
+/**
+ * Konten surat dan pasal-pasal perjanjian kerja (PKO/PKWT/PKWTT) per karyawan.
+ * Bila dokumen berasal dari template HRD, `templateId`/`templateTitle` ikut dicatat.
+ * `signatureDataUrl` adalah coretan tanda tangan (PNG Data URL) dan `consentAt`
+ * menandai tombol "Saya Sudah Membaca dan Setuju" ditekan saat menandatangani.
+ */
 export interface EmployeeContractDocument {
   uid: string;
   contractNumber: string;
   introText: string;
   clauses: string[];
   notes: string;
+  templateId?: string;
+  templateTitle?: string;
+  contractType?: Employee['contractType'];
+  assignedAt?: string;
+  assignedBy?: string;
+  signatureDataUrl?: string;
+  consentAt?: string;
+  signedAt?: string;
   updatedAt?: string;
 }
 
@@ -480,6 +513,65 @@ export interface ExitClearanceItem {
   cleared: boolean;
 }
 
+/** Status fisik barang inventaris yang dipegang karyawan. */
+export type EmployeeInventoryStatus = 'Dipegang' | 'Dikembalikan' | 'Hilang' | 'Rusak';
+
+/** Kondisi barang saat diserahkan pertama kali. */
+export type InventoryCondition = 'Baik' | 'Rusak Ringan' | 'Rusak Berat';
+
+/** Master jenis barang inventaris (dibuat/diubah HRD). */
+export interface InventoryItem {
+  id: string;
+  name: string;
+  category: string;
+  unit: string;
+  /** true = wajib dikembalikan saat karyawan keluar. */
+  requiresReturn: boolean;
+  active: boolean;
+  notes: string;
+  createdBy?: string;
+  createdLabel?: string;
+}
+
+/**
+ * Satu baris barang yang diserahkan ke karyawan. Nama/kategori/satuan/flag
+ * kembali disalin dari master saat serah terima agar riwayat tetap utuh bila
+ * master diubah atau dihapus.
+ */
+export interface EmployeeInventory {
+  id: string;
+  uid: string;
+  nik: string;
+  employeeName: string;
+  itemId: string;
+  itemName: string;
+  category: string;
+  unit: string;
+  requiresReturn: boolean;
+  quantity: number;
+  issuedDate: string;
+  condition: InventoryCondition;
+  status: EmployeeInventoryStatus;
+  returnedAt: string;
+  notes: string;
+  recordedBy: string;
+  createdLabel: string;
+}
+
+/** Snapshot barang pada satu pengajuan Exit Clearance. */
+export interface ExitClearanceAsset {
+  inventoryId: string;
+  itemName: string;
+  category: string;
+  unit: string;
+  quantity: number;
+  requiresReturn: boolean;
+  status: EmployeeInventoryStatus;
+  checkedAt: string;
+  checkedBy: string;
+  note: string;
+}
+
 export interface ExitClearanceRequest {
   id: string;
   uid: string;
@@ -492,6 +584,8 @@ export interface ExitClearanceRequest {
   lastWorkingDate: string;
   reason: string;
   checklist: ExitClearanceItem[];
+  /** Barang inventaris yang harus dikembalikan sebelum finalisasi. */
+  assets: ExitClearanceAsset[];
   status: ApprovalStatus;
   createdLabel: string;
   reviewedBy: string;

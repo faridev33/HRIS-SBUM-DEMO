@@ -950,7 +950,7 @@ test('checkScheduleGaps detects dates with missing schedule or missing backup', 
 });
 
 test('contract helpers format labels, add calendar months safely, and compute remaining days', () => {
-  assert.equal(contractTypeFullLabel('PKO'), 'PERJANJIAN KERJA OPERASIONAL (PKO)');
+  assert.equal(contractTypeFullLabel('PKO'), 'PERJANJIAN KEMITRAAN OPERASIONAL (PKO)');
   assert.equal(contractTypeFullLabel('PKWT'), 'PERJANJIAN KERJA WAKTU TERTENTU (PKWT)');
   assert.equal(contractTypeFullLabel('PKWTT'), 'PERJANJIAN KERJA WAKTU TIDAK TERTENTU (PKWTT)');
 
@@ -971,6 +971,15 @@ test('contract helpers format labels, add calendar months safely, and compute re
   assert.equal(def.clauses.length, 3);
   assert.match(def.clauses[1], /5\.000\.000/);
   assert.match(def.clauses[2], /12 hari kerja/);
+
+  const pko = buildDefaultContractDocument(
+    { nik: 'OPR-02', contractType: 'PKO', baseSalary: 5_000_000, leaveQuota: 12 },
+    2026
+  );
+  assert.equal(pko.contractNumber, 'No. SBM/HRD/PKO/OPR-02/2026');
+  assert.equal(pko.clauses.length, 18);
+  assert.match(pko.clauses[0], /BENTUK KEMITRAAN/);
+  assert.match(pko.clauses[4], /4A\. TARGET DAN PRODUKTIVITAS/);
 });
 test('isValidNpwpDigits and sanitizeNpwpDigits accept 15 or 16 digits and strip separators', () => {
   assert.equal(isValidNpwpDigits('123456789012345'), true);
