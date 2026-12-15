@@ -331,6 +331,8 @@ export type ContractTemplateInput = Omit<
  * `signatureDataUrl` adalah coretan tanda tangan (PNG Data URL) dan `consentAt`
  * menandai tombol "Saya Sudah Membaca dan Setuju" ditekan saat menandatangani.
  */
+export type ContractScanReviewStatus = 'Belum' | 'Menunggu' | 'Valid' | 'Ditolak';
+
 export interface EmployeeContractDocument {
   uid: string;
   contractNumber: string;
@@ -345,6 +347,20 @@ export interface EmployeeContractDocument {
   signatureDataUrl?: string;
   consentAt?: string;
   signedAt?: string;
+  /** Object key Cloudflare R2 (`contracts/<uid>/...`) hasil pindaian kontrak bertanda tangan basah & bermaterai. */
+  signedScanUrl?: string;
+  /** Waktu hasil pindaian diunggah ("YYYY-MM-DD HH:mm WIB"). */
+  signedScanUploadedAt?: string;
+  /** Status verifikasi HRD atas hasil pindaian. */
+  signedScanReviewStatus?: ContractScanReviewStatus;
+  /** Alasan HRD bila hasil pindaian ditolak (maks. 300 karakter). */
+  signedScanReviewNotes?: string;
+  /** Nama Admin HRD yang memverifikasi hasil pindaian. */
+  signedScanReviewedBy?: string;
+  /** Waktu Admin HRD memverifikasi hasil pindaian. */
+  signedScanReviewedAt?: string;
+  /** Aktor pengunggah hasil pindaian: Karyawan atau Admin HRD. */
+  signedScanUploadedBy?: string;
   updatedAt?: string;
 }
 

@@ -13,8 +13,10 @@ import {
   isAttachmentDocumentKind,
   isEmployeeDocumentKind,
   isImageAttachment,
+  isImageAttachmentKey,
   sanitizeAttachmentFileName,
   validateAttachmentFile,
+  validateContractScanFile,
 } from './documentUpload';
 
 function fakeFile(name: string, size = 1024, type = ''): { name: string; type: string; size: number } {
@@ -72,6 +74,9 @@ test('mime, ekstensi, dan nama tampilan dokumen', () => {
 
   assert.equal(isImageAttachment(fakeFile('foto.JPG')), true);
   assert.equal(isImageAttachment(fakeFile('surat.pdf')), false);
+  assert.equal(isImageAttachmentKey('contracts/uid/kontrak_ttd_1.jpg'), true);
+  assert.equal(isImageAttachmentKey('contracts/uid/kontrak_ttd_1.pdf'), false);
+  assert.equal(isImageAttachmentKey('contracts/uid/tanpaekstensi'), false);
 
   assert.equal(
     attachmentDisplayName('documents/uid123/ijazah_1734567890123_Ijazah_S1.pdf'),
@@ -80,6 +85,27 @@ test('mime, ekstensi, dan nama tampilan dokumen', () => {
   assert.equal(attachmentDisplayName('ijazah_1734567890123.pdf'), 'ijazah_1734567890123.pdf');
   assert.equal(sanitizeAttachmentFileName('Kontrak Kerja (Final).PDF'), 'Kontrak_Kerja_Final_.PDF');
   assert.equal(sanitizeAttachmentFileName(''), 'dokumen');
+});
+
+test('validateContractScanFile hanya menerima PDF atau foto hasil pindai', () => {
+  for (const name of ['kontrak-ttd.pdf', 'kontrak-ttd.jpg', 'kontrak-ttd.jpeg', 'kontrak-ttd.png', 'kontrak-ttd.webp']) {
+    const check = validateContractScanFile(fakeFile(name));
+    assert.equal(check.ok, true, `${name} seharusnya diterima: ${check.error ?? ''}`);
+  }
+  // PDF batas 8 MB; foto mentah boleh lebih besar karena dikompres sebelum unggah.
+  assert.equal(validateContractScanFile(fakeFile('scan.pdf', 8 * 1024 * 1024)).ok, true);
+  assert.equal(validateContractScanFile(fakeFile('scan.jpg', 9 * 1024 * 1024)).ok, true);
+  assert.match(
+    String(validateContractScanFile(fakeFile('scan.pdf', 8 * 1024 * 1024 + 1)).error),
+    /melebihi batas/
+  );
+  assert.match(String(validateContractScanFile(fakeFile('scan.docx')).error), /PDF atau foto/);
+  assert.match(String(validateContractScanFile(fakeFile('scan.pdf', 0)).error), /kosong/);
+  assert.match(
+    String(validateContractScanFile(fakeFile('scan.png', 1000, 'image/gif')).error),
+    /JPEG, PNG, atau WebP/
+  );
+  assert.equal(validateContractScanFile(null).ok, false);
 });
 
 test('format ukuran berkas ramah dibaca', () => {

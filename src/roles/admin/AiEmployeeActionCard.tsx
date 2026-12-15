@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Loader2, Sparkles, Trash2, UserPlus, XCircle } from 'lucide-react';
-import type { ChatMessageAction } from '../../utils/aiRag';
+import type { ChatEmployeeAction } from '../../utils/aiRag';
 import { summarizeActionRows } from '../../utils/aiActions';
 import type { EmployeeImportRow } from '../../utils/employeeImport';
 
 interface AiEmployeeActionCardProps {
-  action: ChatMessageAction;
+  action: ChatEmployeeAction;
   /** Draft yang sudah divalidasi ulang (status bisa berubah bila email sudah dipakai). */
   rows: EmployeeImportRow[];
   /** Divisi terdaftar, untuk pilihan di formulir pengumpulan data. */

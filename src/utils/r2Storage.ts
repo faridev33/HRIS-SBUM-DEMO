@@ -6,22 +6,32 @@ const R2_GATEWAY_URL = (import.meta.env.VITE_R2_GATEWAY_URL ?? '').trim().replac
 export type R2Folder =
   | 'profiles'
   | 'documents'
+  | 'contracts'
   | 'attendance'
   | 'todos'
   | 'leaves'
   | 'payroll';
 
-/** Batas maksimal file permanen R2 (Foto Profil, Foto KTP, Foto KK): 2 MB. */
+/** Batas maksimal file permanen R2 (Foto Profil, Foto KTP/KK, scan gambar kontrak): 2 MB. */
 export const R2_PERMANENT_MAX_BYTES = 2 * 1024 * 1024;
+/** Batas dokumen (PDF/Word/Excel/CSV) di folder `documents/` dan `contracts/`: 8 MB. */
+export const R2_DOCUMENT_MAX_BYTES = 8 * 1024 * 1024;
 /** Batas maksimal file operasional sementara R2 (Presensi, Tugas, Izin): 5 MB. */
 export const R2_TEMP_MAX_BYTES = 5 * 1024 * 1024;
 
 function isPermanentR2Key(objectKey: string): boolean {
-  return objectKey.startsWith('profiles/') || objectKey.startsWith('documents/');
+  return (
+    objectKey.startsWith('profiles/') ||
+    objectKey.startsWith('documents/') ||
+    objectKey.startsWith('contracts/')
+  );
 }
 
+/** Ekstensi yang di worker R2 boleh sampai 8 MB (sama dengan `DOCUMENT_FILE_EXTENSION`). */
+const R2_DOCUMENT_FILE_REGEX = /\.(pdf|doc|docx|xls|xlsx|csv)$/i;
+
 const R2_OBJECT_KEY_REGEX =
-  /^(profiles|documents|attendance|todos|leaves|payroll)\/[a-zA-Z0-9_-]{1,128}\/[a-zA-Z0-9._-]{1,160}$/;
+  /^(profiles|documents|contracts|attendance|todos|leaves|payroll)\/[a-zA-Z0-9_-]{1,128}\/[a-zA-Z0-9._-]{1,160}$/;
 
 const blobUrlCache = new Map<string, string>();
 const inflightFetches = new Map<string, Promise<string>>();
@@ -105,13 +115,20 @@ export async function uploadToR2(file: Blob, objectKey: string): Promise<string>
   if (!isR2StorageConfigured()) {
     throw new Error('VITE_R2_GATEWAY_URL belum dikonfigurasi.');
   }
-  const isPermanent = isPermanentR2Key(objectKey);
-  const maxBytes = isPermanent ? R2_PERMANENT_MAX_BYTES : R2_TEMP_MAX_BYTES;
+  const isDocumentFile =
+    /^(documents|contracts)\//.test(objectKey) && R2_DOCUMENT_FILE_REGEX.test(objectKey);
+  const maxBytes = isDocumentFile
+    ? R2_DOCUMENT_MAX_BYTES
+    : isPermanentR2Key(objectKey)
+      ? R2_PERMANENT_MAX_BYTES
+      : R2_TEMP_MAX_BYTES;
   if (file.size === 0 || file.size > maxBytes) {
     throw new Error(
-      isPermanent
-        ? 'Ukuran foto profil, KTP, dan KK maksimal 2 MB.'
-        : 'Ukuran file maksimal 5 MB.'
+      isDocumentFile
+        ? 'Ukuran dokumen pendukung maksimal 8 MB.'
+        : isPermanentR2Key(objectKey)
+          ? 'Ukuran foto profil, KTP, dan KK maksimal 2 MB.'
+          : 'Ukuran file maksimal 5 MB.'
     );
   }
   const token = await getAccessToken();

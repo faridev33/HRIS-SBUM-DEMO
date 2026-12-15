@@ -17,8 +17,8 @@ interface JwtPayload {
 }
 
 const VALID_KEY_PATTERN =
-  /^(profiles|documents|attendance|todos|leaves|payroll)\/[a-zA-Z0-9_-]{1,128}\/[a-zA-Z0-9._-]{1,160}$/;
-const MAX_PERMANENT_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MiB (Foto Profil, Foto KTP, Foto KK)
+  /^(profiles|documents|contracts|attendance|todos|leaves|payroll)\/[a-zA-Z0-9_-]{1,128}\/[a-zA-Z0-9._-]{1,160}$/;
+const MAX_PERMANENT_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MiB (Foto Profil, Foto KTP/KK, scan gambar kontrak)
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MiB (Presensi, Tugas, Izin)
 // Dokumen pendukung karyawan (PDF, Word, Excel, CSV) wajar berukuran beberapa MB.
 const MAX_DOCUMENT_UPLOAD_BYTES = 8 * 1024 * 1024; // 8 MiB
@@ -394,8 +394,10 @@ export default {
       const folder = key.split('/')[0];
       // Gambar profil/KTP/KK tetap 2 MB; dokumen pendukung (PDF/Word/Excel/CSV)
       // di folder documents boleh sampai 8 MB.
-      const isDocumentFile = folder === 'documents' && DOCUMENT_FILE_EXTENSION.test(key);
-      const isPermanentMedia = folder === 'profiles' || folder === 'documents';
+      const isDocumentFile =
+        (folder === 'documents' || folder === 'contracts') && DOCUMENT_FILE_EXTENSION.test(key);
+      const isPermanentMedia =
+        folder === 'profiles' || folder === 'documents' || folder === 'contracts';
       const maxBytes = isDocumentFile
         ? MAX_DOCUMENT_UPLOAD_BYTES
         : isPermanentMedia
@@ -417,8 +419,13 @@ export default {
 
       const pathOwnerUid = key.split('/')[1];
       if (!isBootstrap && pathOwnerUid !== callerUid) {
-        // Bukti transfer gaji hanya boleh diunggah HRD, bukan supervisor.
-        const allowed = await isHrdOrSupervisor(callerUid, pathOwnerUid, env, folder !== 'payroll');
+        // Bukti transfer gaji dan kontrak hanya boleh diunggah HRD, bukan supervisor.
+        const allowed = await isHrdOrSupervisor(
+          callerUid,
+          pathOwnerUid,
+          env,
+          folder !== 'payroll' && folder !== 'contracts'
+        );
         if (!allowed) return json({ error: 'Tidak diizinkan mengunggah ke folder pengguna lain.' }, 403, cors);
       }
 
@@ -437,12 +444,13 @@ export default {
 
       const pathOwnerUid = key.split('/')[1];
       if (!isBootstrap && pathOwnerUid !== callerUid) {
-        // Bukti transfer gaji hanya boleh dibaca HRD, bukan supervisor.
+        // Bukti transfer gaji dan kontrak hanya boleh dibaca HRD, bukan supervisor.
+        const keyFolder = key.split('/')[0];
         const allowed = await isHrdOrSupervisor(
           callerUid,
           pathOwnerUid,
           env,
-          key.split('/')[0] !== 'payroll'
+          keyFolder !== 'payroll' && keyFolder !== 'contracts'
         );
         if (!allowed) return json({ error: 'Akses file ditolak.' }, 403, cors);
       }
@@ -475,12 +483,13 @@ export default {
 
       const pathOwnerUid = key.split('/')[1];
       if (!isBootstrap && pathOwnerUid !== callerUid) {
-        // Bukti transfer gaji hanya boleh dihapus HRD, bukan supervisor.
+        // Bukti transfer gaji dan kontrak hanya boleh dihapus HRD, bukan supervisor.
+        const keyFolder = key.split('/')[0];
         const allowed = await isHrdOrSupervisor(
           callerUid,
           pathOwnerUid,
           env,
-          key.split('/')[0] !== 'payroll'
+          keyFolder !== 'payroll' && keyFolder !== 'contracts'
         );
         if (!allowed) return json({ error: 'Tidak diizinkan menghapus file ini.' }, 403, cors);
       }

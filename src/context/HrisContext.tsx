@@ -448,6 +448,24 @@ interface HrisContextValue {
     uid: string,
     input: Omit<EmployeeContractDocument, 'uid' | 'updatedAt'>
   ) => Promise<{ ok: boolean; localOnly?: boolean; error?: string }>;
+  /**
+   * HRD: simpan hasil pindaian kontrak yang sudah bertanda tangan basah &
+   * bermaterai (object key R2 di folder `contracts/`). Kirim `''` untuk menghapus.
+   * Unggahan HRD langsung dianggap Valid.
+   */
+  setContractSignedScan: (uid: string, objectKey: string) => Promise<{ ok: boolean; error?: string }>;
+  /**
+   * Karyawan: simpan hasil pindaian kontraknya sendiri (object key R2 folder
+   * `contracts/<uid>/`). Status verifikasi direset ke Menunggu. Kirim `''` untuk
+   * menghapus berkas yang belum berstatus Valid.
+   */
+  submitMyContractScan: (objectKey: string) => Promise<{ ok: boolean; error?: string }>;
+  /** HRD: validasi atau tolak hasil pindaian kontrak karyawan. */
+  reviewContractScan: (
+    uid: string,
+    status: 'Valid' | 'Ditolak',
+    notes?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   /** Template PKO/PKWT/PKWTT buatan HRD (hanya dimuat untuk sesi HRD). */
   contractTemplates: ContractTemplate[];
   saveContractTemplate: (
@@ -1766,6 +1784,15 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
               signatureDataUrl: data.signatureDataUrl ?? '',
               consentAt: data.consentAt ?? '',
               signedAt: data.signedAt ?? '',
+              signedScanUrl: data.signedScanUrl ?? '',
+              signedScanUploadedAt: data.signedScanUploadedAt ?? '',
+              signedScanReviewStatus:
+                data.signedScanReviewStatus ??
+                (data.signedScanUrl ? 'Menunggu' : 'Belum'),
+              signedScanReviewNotes: data.signedScanReviewNotes ?? '',
+              signedScanReviewedBy: data.signedScanReviewedBy ?? '',
+              signedScanReviewedAt: data.signedScanReviewedAt ?? '',
+              signedScanUploadedBy: data.signedScanUploadedBy ?? '',
               updatedAt: data.updatedAt,
             };
           }
@@ -3507,8 +3534,18 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         signatureDataUrl: '',
         consentAt: '',
         signedAt: '',
+        signedScanUrl: '',
+        signedScanUploadedAt: '',
+        signedScanReviewStatus: 'Belum',
+        signedScanReviewNotes: '',
+        signedScanReviewedBy: '',
+        signedScanReviewedAt: '',
+        signedScanUploadedBy: '',
         updatedAt: stamp,
       };
+      if (isR2ObjectKey(existingDoc.signedScanUrl)) {
+        void deleteFromR2(existingDoc.signedScanUrl as string);
+      }
       setEmployeeContracts((prev) => {
         const updated = { ...prev, [uid]: nextDoc };
         saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, updated);
@@ -3527,6 +3564,13 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           signatureDataUrl: '',
           consentAt: '',
           signedAt: '',
+          signedScanUrl: '',
+          signedScanUploadedAt: '',
+          signedScanReviewStatus: 'Belum',
+          signedScanReviewNotes: '',
+          signedScanReviewedBy: '',
+          signedScanReviewedAt: '',
+          signedScanUploadedBy: '',
         });
       }
       await updateDoc(doc(db, 'employees', uid), {
@@ -3586,7 +3630,19 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       signatureDataUrl: resetSigned ? '' : (previous?.signatureDataUrl ?? ''),
       consentAt: resetSigned ? '' : (previous?.consentAt ?? ''),
       signedAt: resetSigned ? '' : (previous?.signedAt ?? ''),
+      signedScanUrl: resetSigned ? '' : (previous?.signedScanUrl ?? ''),
+      signedScanUploadedAt: resetSigned ? '' : (previous?.signedScanUploadedAt ?? ''),
+      signedScanReviewStatus: resetSigned
+        ? 'Belum'
+        : (previous?.signedScanReviewStatus ?? (previous?.signedScanUrl ? 'Menunggu' : 'Belum')),
+      signedScanReviewNotes: resetSigned ? '' : (previous?.signedScanReviewNotes ?? ''),
+      signedScanReviewedBy: resetSigned ? '' : (previous?.signedScanReviewedBy ?? ''),
+      signedScanReviewedAt: resetSigned ? '' : (previous?.signedScanReviewedAt ?? ''),
+      signedScanUploadedBy: resetSigned ? '' : (previous?.signedScanUploadedBy ?? ''),
     };
+    if (resetSigned && isR2ObjectKey(previous?.signedScanUrl)) {
+      void deleteFromR2(previous.signedScanUrl as string);
+    }
 
     setEmployeeContracts((prev) => {
       const updated = { ...prev, [uid]: nextDoc };
@@ -3620,6 +3676,214 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       console.warn('Simpan /employeeContracts ke Firestore gagal, tersimpan lokal:', err);
       return { ok: true, localOnly: true };
     }
+  };
+
+  const setContractSignedScan: HrisContextValue['setContractSignedScan'] = async (uid, objectKey) => {
+    if (!currentUser || currentUser.role !== 'hrd') {
+      return { ok: false, error: 'Hanya Admin HRD yang dapat mengunggah dokumen kontrak bertanda tangan.' };
+    }
+    const existing = employeeContracts[uid];
+    if (!existing) {
+      return { ok: false, error: 'Simpan isi perjanjian kerja dulu sebelum mengunggah hasil pindaian.' };
+    }
+    const key = objectKey.trim();
+    if (key && (!isR2ObjectKey(key) || !key.startsWith('contracts/'))) {
+      return { ok: false, error: 'Berkas hasil pindaian harus tersimpan di Cloudflare R2 folder contracts.' };
+    }
+    const oldScan = existing.signedScanUrl;
+    if (oldScan === key) return { ok: true };
+
+    const nowWib = getWibComponents(new Date());
+    const stamp = `${nowWib.isoDate} ${nowWib.timeShort} WIB`;
+    const nextDoc: EmployeeContractDocument = {
+      ...existing,
+      signedScanUrl: key,
+      signedScanUploadedAt: key ? stamp : '',
+      signedScanReviewStatus: key ? 'Valid' : 'Belum',
+      signedScanReviewNotes: '',
+      signedScanReviewedBy: key ? sanitizeString(currentUser.name, 100) : '',
+      signedScanReviewedAt: key ? stamp : '',
+      signedScanUploadedBy: key ? 'Admin HRD' : '',
+    };
+    const applyScan = () => {
+      setEmployeeContracts((prev) => {
+        const updated = { ...prev, [uid]: nextDoc };
+        saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, updated);
+        return updated;
+      });
+      if (typeof oldScan === 'string' && isR2ObjectKey(oldScan) && oldScan !== key) {
+        void deleteFromR2(oldScan);
+      }
+    };
+
+    if (!isFirebaseSynced) {
+      applyScan();
+      return { ok: true };
+    }
+
+    try {
+      await updateDoc(doc(db, 'employeeContracts', uid), {
+        signedScanUrl: key,
+        signedScanUploadedAt: key ? stamp : '',
+        signedScanReviewStatus: nextDoc.signedScanReviewStatus ?? 'Belum',
+        signedScanReviewNotes: '',
+        signedScanReviewedBy: nextDoc.signedScanReviewedBy ?? '',
+        signedScanReviewedAt: key ? stamp : '',
+        signedScanUploadedBy: nextDoc.signedScanUploadedBy ?? '',
+      });
+      applyScan();
+      return { ok: true };
+    } catch (err) {
+      console.error('Simpan hasil pindaian kontrak gagal:', err);
+      const detail = err as { code?: string; message?: string };
+      const schemaMissing =
+        detail.code === '42703' ||
+        detail.code === 'PGRST204' ||
+        /signed_scan_(url|uploaded_at|review_status|review_notes|reviewed_by|reviewed_at|uploaded_by)/i.test(
+          detail.message ?? ''
+        );
+      return {
+        ok: false,
+        error: schemaMissing
+          ? 'Kolom verifikasi hasil pindaian belum ada. Jalankan migrasi supabase/19-contract-scan-review.sql.'
+          : 'Gagal menyimpan hasil pindaian ke server. Periksa koneksi lalu coba lagi.',
+      };
+    }
+  };
+
+  const submitMyContractScan: HrisContextValue['submitMyContractScan'] = async (objectKey) => {
+    if (!currentUser) {
+      return { ok: false, error: 'Sesi login tidak aktif.' };
+    }
+    const existing = employeeContracts[currentUser.uid];
+    if (!existing) {
+      return { ok: false, error: 'Dokumen kontrak belum ditetapkan HRD.' };
+    }
+    const key = objectKey.trim();
+    if (key && (!isR2ObjectKey(key) || !key.startsWith(`contracts/${currentUser.uid}/`))) {
+      return {
+        ok: false,
+        error: 'Berkas harus tersimpan di Cloudflare R2 folder contracts/<uid> Anda.',
+      };
+    }
+    if (key === (existing.signedScanUrl ?? '')) return { ok: true };
+    if (existing.signedScanReviewStatus === 'Valid') {
+      return {
+        ok: false,
+        error: 'Hasil pindaian sudah diverifikasi HRD. Hubungi Admin HRD untuk menggantinya.',
+      };
+    }
+
+    const nowWib = getWibComponents(new Date());
+    const stamp = `${nowWib.isoDate} ${nowWib.timeShort} WIB`;
+    const nextDoc: EmployeeContractDocument = {
+      ...existing,
+      signedScanUrl: key,
+      signedScanUploadedAt: key ? stamp : '',
+      signedScanUploadedBy: key ? 'Karyawan' : '',
+      signedScanReviewStatus: key ? 'Menunggu' : 'Belum',
+      signedScanReviewNotes: '',
+      signedScanReviewedBy: '',
+      signedScanReviewedAt: '',
+    };
+    const applyLocal = () => {
+      setEmployeeContracts((prev) => {
+        const updated = { ...prev, [currentUser.uid]: nextDoc };
+        saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, updated);
+        return updated;
+      });
+      if (key && existing.signedScanUrl && isR2ObjectKey(existing.signedScanUrl)) {
+        void deleteFromR2(existing.signedScanUrl);
+      }
+    };
+
+    if (!isFirebaseSynced) {
+      applyLocal();
+      return { ok: true };
+    }
+    if (!supabase) {
+      return { ok: false, error: 'Supabase belum dikonfigurasi.' };
+    }
+
+    const { error } = await supabase.rpc('submit_my_contract_scan', { p_scan_url: key });
+    if (error) {
+      const message = error.message ?? '';
+      const schemaMissing =
+        error.code === 'PGRST202' ||
+        /submit_my_contract_scan|schema cache|does not exist/i.test(message);
+      return {
+        ok: false,
+        error: schemaMissing
+          ? 'Fungsi unggah kontrak belum ada. Jalankan migrasi supabase/19-contract-scan-review.sql.'
+          : message || 'Gagal menyimpan hasil pindaian ke server.',
+      };
+    }
+    applyLocal();
+    return { ok: true };
+  };
+
+  const reviewContractScan: HrisContextValue['reviewContractScan'] = async (
+    uid,
+    status,
+    notes = ''
+  ) => {
+    if (!currentUser || currentUser.role !== 'hrd') {
+      return { ok: false, error: 'Hanya Admin HRD yang dapat memverifikasi kontrak.' };
+    }
+    const existing = employeeContracts[uid];
+    if (!existing?.signedScanUrl) {
+      return { ok: false, error: 'Belum ada hasil pindaian kontrak untuk diverifikasi.' };
+    }
+    const cleanNotes = status === 'Ditolak' ? sanitizeString(notes, 300) : '';
+    if (status === 'Ditolak' && !cleanNotes) {
+      return { ok: false, error: 'Isi catatan alasan penolakan terlebih dahulu.' };
+    }
+
+    const nowWib = getWibComponents(new Date());
+    const stamp = `${nowWib.isoDate} ${nowWib.timeShort} WIB`;
+    const reviewer = sanitizeString(currentUser.name, 100);
+    const nextDoc: EmployeeContractDocument = {
+      ...existing,
+      signedScanReviewStatus: status,
+      signedScanReviewNotes: cleanNotes,
+      signedScanReviewedBy: reviewer,
+      signedScanReviewedAt: stamp,
+    };
+    const applyLocal = () => {
+      setEmployeeContracts((prev) => {
+        const updated = { ...prev, [uid]: nextDoc };
+        saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, updated);
+        return updated;
+      });
+    };
+
+    if (!isFirebaseSynced) {
+      applyLocal();
+      return { ok: true };
+    }
+    if (!supabase) {
+      return { ok: false, error: 'Supabase belum dikonfigurasi.' };
+    }
+
+    const { error } = await supabase.rpc('review_contract_scan', {
+      p_employee_uid: uid,
+      p_status: status,
+      p_notes: cleanNotes,
+    });
+    if (error) {
+      const message = error.message ?? '';
+      const schemaMissing =
+        error.code === 'PGRST202' ||
+        /review_contract_scan|schema cache|does not exist/i.test(message);
+      return {
+        ok: false,
+        error: schemaMissing
+          ? 'Fungsi verifikasi kontrak belum ada. Jalankan migrasi supabase/19-contract-scan-review.sql.'
+          : message || 'Gagal menyimpan verifikasi kontrak.',
+      };
+    }
+    applyLocal();
+    return { ok: true };
   };
 
   const saveContractTemplate: HrisContextValue['saveContractTemplate'] = async (input) => {
@@ -3765,8 +4029,18 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         signatureDataUrl: '',
         consentAt: '',
         signedAt: '',
+        signedScanUrl: '',
+        signedScanUploadedAt: '',
+        signedScanReviewStatus: 'Belum',
+        signedScanReviewNotes: '',
+        signedScanReviewedBy: '',
+        signedScanReviewedAt: '',
+        signedScanUploadedBy: '',
         updatedAt: stamp,
       };
+      if (isR2ObjectKey(existing?.signedScanUrl)) {
+        void deleteFromR2(existing.signedScanUrl as string);
+      }
       assignedUids.push(emp.uid);
     }
 
@@ -7838,6 +8112,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     resetContractSignature,
     employeeContracts,
     saveEmployeeContractDocument,
+    setContractSignedScan,
+    submitMyContractScan,
+    reviewContractScan,
     contractTemplates,
     saveContractTemplate,
     deleteContractTemplate,

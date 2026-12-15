@@ -89,6 +89,11 @@ export function isImageAttachment(file: Pick<File, 'name' | 'type'>): boolean {
   return Boolean(IMAGE_MIME_BY_EXTENSION[fileExtension(file.name)]);
 }
 
+/** Objek R2 dianggap gambar bila ekstensinya gambar (untuk preview vs. unduh PDF). */
+export function isImageAttachmentKey(objectKey: string): boolean {
+  return Boolean(IMAGE_MIME_BY_EXTENSION[fileExtension(objectKey)]);
+}
+
 /** Content-Type yang dipakai saat unggah; worker menyimpan yang tidak dikenal sebagai octet-stream. */
 export function attachmentContentType(file: Pick<File, 'name' | 'type'>): string {
   if (file.type && file.type.trim()) return file.type.trim().toLowerCase();
@@ -108,6 +113,49 @@ export function attachmentContentType(file: Pick<File, 'name' | 'type'>): string
 export interface AttachmentValidation {
   ok: boolean;
   error?: string;
+}
+
+/** Scan kontrak bertanda tangan basah & bermaterai: PDF hasil pindai atau foto. */
+export const CONTRACT_SCAN_ACCEPT = '.pdf,image/jpeg,image/png,image/webp';
+/** PDF scan boleh sampai 8 MB (batas worker R2 untuk folder documents). */
+export const CONTRACT_SCAN_MAX_BYTES = 8 * 1024 * 1024;
+export const CONTRACT_SCAN_MAX_LABEL = '8 MB';
+/** Foto scan akan dikompres ke bawah 2 MB (batas berkas gambar di folder documents). */
+export const CONTRACT_SCAN_IMAGE_MAX_BYTES = 1800 * 1024;
+const CONTRACT_SCAN_EXTENSIONS = ['pdf', 'jpg', 'jpeg', 'png', 'webp'] as const;
+
+/** Validasi berkas scan kontrak sebelum diunggah ke R2. */
+export function validateContractScanFile(
+  file: Pick<File, 'name' | 'type' | 'size'> | null | undefined
+): AttachmentValidation {
+  if (!file) return { ok: false, error: 'Belum ada berkas yang dipilih.' };
+  const extension = fileExtension(file.name);
+  if (!(CONTRACT_SCAN_EXTENSIONS as readonly string[]).includes(extension)) {
+    return {
+      ok: false,
+      error: 'Dokumen harus PDF atau foto hasil pindai (JPG/PNG/WebP).',
+    };
+  }
+  if (
+    file.type.startsWith('image/') &&
+    !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)
+  ) {
+    return { ok: false, error: 'Gambar harus JPEG, PNG, atau WebP.' };
+  }
+  if (!Number.isFinite(file.size) || file.size <= 0) {
+    return { ok: false, error: 'Berkas kosong (0 byte).' };
+  }
+  const isPdf = extension === 'pdf';
+  const maxBytes = isPdf ? CONTRACT_SCAN_MAX_BYTES : 10 * 1024 * 1024;
+  if (file.size > maxBytes) {
+    return {
+      ok: false,
+      error: isPdf
+        ? `Ukuran PDF ${formatFileSize(file.size)} melebihi batas ${CONTRACT_SCAN_MAX_LABEL}.`
+        : 'Ukuran foto scan maksimal 10 MB sebelum dikompres.',
+    };
+  }
+  return { ok: true };
 }
 
 /** Validasi sebelum unggah: ekstensi, tipe gambar, ukuran, dan berkas kosong. */

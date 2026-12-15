@@ -57,5 +57,5 @@ test('safeContractFileName menghasilkan nama aman untuk diunduh', () => {
     { name: 'Imanuel / Esbert', nik: 'KRY-01', ktpNumber: '5304222112980001' },
     { contractType: 'PKO' }
   );
-  assert.equal(filename, 'PKO-5304222112980001-Imanuel-Esbert.docx');
+  assert.equal(filename, 'PKO-5304222112980001-Imanuel-Esbert.pdf');
 });

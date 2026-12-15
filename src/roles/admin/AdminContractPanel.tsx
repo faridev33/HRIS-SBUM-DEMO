@@ -270,6 +270,8 @@ export function AdminContractPanel({ onShowToast }: AdminContractPanelProps) {
                   const doc = employeeContracts[emp.uid];
                   const signed = Boolean(doc?.signedAt);
                   const consented = Boolean(doc?.consentAt);
+                  const scanStatus =
+                    doc?.signedScanReviewStatus ?? (doc?.signedScanUrl ? 'Menunggu' : 'Belum');
                   return (
                     <tr
                       key={emp.uid}
@@ -376,6 +378,20 @@ export function AdminContractPanel({ onShowToast }: AdminContractPanelProps) {
                             <Clock className="w-3.5 h-3.5" />
                             Belum TTD
                           </span>
+                        )}
+                        {doc?.signedScanUrl && (
+                          <div
+                            className={`mt-1 inline-flex items-center gap-1 text-[10px] font-bold ${
+                              scanStatus === 'Valid'
+                                ? 'text-emerald-700'
+                                : scanStatus === 'Ditolak'
+                                  ? 'text-rose-700'
+                                  : 'text-amber-700'
+                            }`}
+                          >
+                            <FileBadge2 className="w-3 h-3" />
+                            Scan: {scanStatus}
+                          </div>
                         )}
                       </td>
                       <td className="py-3 pl-3 text-right whitespace-nowrap">

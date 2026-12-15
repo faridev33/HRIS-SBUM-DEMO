@@ -649,8 +649,18 @@ function asDbRow(value: unknown): Record<string, unknown> {
     : {};
 }
 
+function contractScanReviewStatus(
+  value: unknown,
+  hasScan: boolean
+): 'Belum' | 'Menunggu' | 'Valid' | 'Ditolak' {
+  const raw = String(value ?? '');
+  if (raw === 'Belum' || raw === 'Menunggu' || raw === 'Valid' || raw === 'Ditolak') return raw;
+  return hasScan ? 'Menunggu' : 'Belum';
+}
+
 function mapContractDocumentFromDb(input: unknown): Record<string, unknown> {
   const row = asDbRow(input);
+  const signedScanUrl = emptyIfNull(row.signed_scan_url);
   return {
     uid: row.employee_uid,
     contractNumber: row.contract_number,
@@ -668,6 +678,16 @@ function mapContractDocumentFromDb(input: unknown): Record<string, unknown> {
     signatureDataUrl: emptyIfNull(row.signature_data_url),
     consentAt: isoToWibStamp(row.consent_at),
     signedAt: isoToWibStamp(row.signed_at),
+    signedScanUrl,
+    signedScanUploadedAt: isoToWibStamp(row.signed_scan_uploaded_at),
+    signedScanReviewStatus: contractScanReviewStatus(
+      row.signed_scan_review_status,
+      Boolean(signedScanUrl)
+    ),
+    signedScanReviewNotes: emptyIfNull(row.signed_scan_review_notes),
+    signedScanReviewedBy: emptyIfNull(row.signed_scan_reviewed_by),
+    signedScanReviewedAt: isoToWibStamp(row.signed_scan_reviewed_at),
+    signedScanUploadedBy: emptyIfNull(row.signed_scan_uploaded_by),
     updatedAt: emptyIfNull(row.updated_at),
   };
 }
@@ -1678,6 +1698,15 @@ export async function setDoc(
         signature_data_url: String(data.signatureDataUrl ?? ''),
         consent_at: wibStampToIso(data.consentAt),
         signed_at: wibStampToIso(data.signedAt),
+        signed_scan_url: String(data.signedScanUrl ?? ''),
+        signed_scan_uploaded_at: wibStampToIso(data.signedScanUploadedAt),
+        signed_scan_review_status:
+          data.signedScanReviewStatus ??
+          (data.signedScanUrl ? 'Menunggu' : 'Belum'),
+        signed_scan_review_notes: String(data.signedScanReviewNotes ?? ''),
+        signed_scan_reviewed_by: String(data.signedScanReviewedBy ?? ''),
+        signed_scan_reviewed_at: wibStampToIso(data.signedScanReviewedAt),
+        signed_scan_uploaded_by: String(data.signedScanUploadedBy ?? ''),
       },
       { onConflict: 'employee_uid' }
     );
@@ -2248,6 +2277,30 @@ export async function updateDoc(ref: DocRef, patchData: Record<string, unknown>)
     }
     if ('consentAt' in patchData) out.consent_at = wibStampToIso(patchData.consentAt);
     if ('signedAt' in patchData) out.signed_at = wibStampToIso(patchData.signedAt);
+    if ('signedScanUrl' in patchData) out.signed_scan_url = String(patchData.signedScanUrl ?? '');
+    if ('signedScanUploadedAt' in patchData) {
+      out.signed_scan_uploaded_at = wibStampToIso(patchData.signedScanUploadedAt);
+    }
+    if ('signedScanReviewStatus' in patchData) {
+      const hasScan =
+        'signedScanUrl' in patchData ? Boolean(patchData.signedScanUrl) : true;
+      out.signed_scan_review_status = contractScanReviewStatus(
+        patchData.signedScanReviewStatus,
+        hasScan
+      );
+    }
+    if ('signedScanReviewNotes' in patchData) {
+      out.signed_scan_review_notes = String(patchData.signedScanReviewNotes ?? '');
+    }
+    if ('signedScanReviewedBy' in patchData) {
+      out.signed_scan_reviewed_by = String(patchData.signedScanReviewedBy ?? '');
+    }
+    if ('signedScanReviewedAt' in patchData) {
+      out.signed_scan_reviewed_at = wibStampToIso(patchData.signedScanReviewedAt);
+    }
+    if ('signedScanUploadedBy' in patchData) {
+      out.signed_scan_uploaded_by = String(patchData.signedScanUploadedBy ?? '');
+    }
     const { error } = await client.from('employee_contracts').update(out).eq('employee_uid', ref.id);
     if (error) throw error;
     return;

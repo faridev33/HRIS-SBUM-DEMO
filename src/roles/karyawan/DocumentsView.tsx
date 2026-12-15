@@ -1,15 +1,19 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Banknote,
   CheckCircle2,
   Clock3,
   Download,
+  ExternalLink,
   FileBadge2,
   Image as ImageIcon,
+  Loader2,
   Pencil,
   PenTool,
   Printer,
+  Trash2,
+  Upload,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import type { DocumentSubTab, EmployeePeriodIncome } from '../../types/hris';
@@ -32,7 +36,27 @@ import { usePayrollPayout } from '../../shared/usePayrollPayout';
 import { ImageZoomModal } from '../../shared/ImageZoomModal';
 import { SbumBadgeIcon } from '../../shared/SbumLogo';
 import { ContractDocumentBody } from '../../shared/ContractDocumentBody';
-import { downloadContractDocx } from '../../utils/contractDocx';
+import { ContractSignatureBlock } from '../../shared/ContractSignatureBlock';
+import { downloadContractPdf } from '../../utils/contractPdf';
+import {
+  CONTRACT_SCAN_ACCEPT,
+  CONTRACT_SCAN_IMAGE_MAX_BYTES,
+  attachmentContentType,
+  attachmentDisplayName,
+  formatFileSize,
+  isImageAttachment,
+  isImageAttachmentKey,
+  validateContractScanFile,
+} from '../../utils/documentUpload';
+import { compressImage } from '../../utils/mediaCompression';
+import {
+  buildR2ObjectKey,
+  dataUrlToBlob,
+  deleteFromR2,
+  fetchR2ObjectBlobUrl,
+  isR2StorageConfigured,
+  uploadToR2,
+} from '../../utils/r2Storage';
 import { ContractSignatureModal } from './ContractSignatureModal';
 
 interface DocumentsViewProps {
@@ -55,6 +79,7 @@ export function DocumentsView({
     employeeContracts,
     wibNow,
     signContract,
+    submitMyContractScan,
     leaves,
   } = useHris();
 
@@ -69,6 +94,15 @@ export function DocumentsView({
       label: wibNow.periodLabel,
     };
   const [signModalOpen, setSignModalOpen] = useState(false);
+  const [contractPdfError, setContractPdfError] = useState('');
+  const contractScanInputRef = useRef<HTMLInputElement>(null);
+  const [contractScanBusy, setContractScanBusy] = useState(false);
+  const [contractScanError, setContractScanError] = useState('');
+  const [contractScanNotice, setContractScanNotice] = useState('');
+  const [contractScanPreview, setContractScanPreview] = useState<{
+    title: string;
+    url: string;
+  } | null>(null);
   const [periodIncomes, setPeriodIncomes] = useState<EmployeePeriodIncome[]>([]);
   const [proofOpen, setProofOpen] = useState(false);
   const {
@@ -134,6 +168,132 @@ export function DocumentsView({
 
   const contractDoc =
     employeeContracts[currentUser.uid] ?? buildDefaultContractDocument(currentUser);
+  const contractScanStatus =
+    contractDoc.signedScanReviewStatus ?? (contractDoc.signedScanUrl ? 'Menunggu' : 'Belum');
+  const hasAssignedContract = Boolean(employeeContracts[currentUser.uid]);
+  const contractScanBadgeClass =
+    contractScanStatus === 'Valid'
+      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+      : contractScanStatus === 'Ditolak'
+        ? 'border-rose-200 bg-rose-50 text-rose-700'
+        : contractScanStatus === 'Menunggu'
+          ? 'border-amber-200 bg-amber-50 text-amber-800'
+          : 'border-slate-200 bg-slate-50 text-slate-500';
+
+  const handleContractScanUpload = async (file: File | null) => {
+    setContractScanError('');
+    setContractScanNotice('');
+    const check = validateContractScanFile(file);
+    if (!check.ok || !file) {
+      setContractScanError(check.error ?? 'Berkas tidak valid.');
+      return;
+    }
+    if (!hasAssignedContract) {
+      setContractScanError('Dokumen kontrak belum ditetapkan HRD.');
+      return;
+    }
+    if (contractScanStatus === 'Valid') {
+      setContractScanError(
+        'Hasil pindaian sudah diverifikasi HRD. Hubungi Admin HRD untuk menggantinya.'
+      );
+      return;
+    }
+    if (!isR2StorageConfigured()) {
+      setContractScanError(
+        'Unggah hasil pindaian memerlukan Cloudflare R2 (VITE_R2_GATEWAY_URL).'
+      );
+      return;
+    }
+    setContractScanBusy(true);
+    let storedKey = '';
+    try {
+      let blob: Blob;
+      let extension: string;
+      if (isImageAttachment(file)) {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ''));
+          reader.onerror = () => reject(new Error('Berkas gambar tidak dapat dibaca.'));
+          reader.readAsDataURL(file);
+        });
+        const compressed = await compressImage(dataUrl, {
+          maxBytes: CONTRACT_SCAN_IMAGE_MAX_BYTES,
+          maxSide: 2200,
+        });
+        blob = dataUrlToBlob(compressed);
+        extension = 'jpg';
+      } else {
+        blob = new Blob([await file.arrayBuffer()], { type: attachmentContentType(file) });
+        extension = 'pdf';
+      }
+      const key = buildR2ObjectKey(
+        'contracts',
+        currentUser.uid,
+        `kontrak_ttd_${Date.now()}.${extension}`
+      );
+      storedKey = await uploadToR2(blob, key);
+      const result = await submitMyContractScan(storedKey);
+      if (!result.ok) {
+        void deleteFromR2(storedKey);
+        setContractScanError(result.error ?? 'Gagal menyimpan hasil pindaian.');
+        return;
+      }
+      setContractScanNotice(
+        `Hasil pindaian terkirim (${formatFileSize(blob.size)}). Menunggu verifikasi HRD.`
+      );
+    } catch (err) {
+      if (storedKey) void deleteFromR2(storedKey);
+      const message = err instanceof Error ? err.message : '';
+      setContractScanError(
+        /failed to fetch|network|load failed/i.test(message) || !message
+          ? 'Tidak dapat menghubungi penyimpanan Cloudflare R2. Periksa koneksi lalu coba lagi.'
+          : message
+      );
+    } finally {
+      setContractScanBusy(false);
+    }
+  };
+
+  const handleContractScanOpen = async () => {
+    if (!contractDoc.signedScanUrl) return;
+    setContractScanError('');
+    try {
+      const blobUrl = await fetchR2ObjectBlobUrl(contractDoc.signedScanUrl);
+      if (isImageAttachmentKey(contractDoc.signedScanUrl)) {
+        setContractScanPreview({
+          title: `Hasil Pindaian Kontrak — ${currentUser.name}`,
+          url: blobUrl,
+        });
+        return;
+      }
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = attachmentDisplayName(contractDoc.signedScanUrl);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch {
+      setContractScanError('Gagal membuka hasil pindaian kontrak.');
+    }
+  };
+
+  const handleContractScanDelete = async () => {
+    if (contractScanBusy) return;
+    if (!window.confirm('Hapus hasil pindaian kontrak yang sudah Anda unggah?')) return;
+    setContractScanError('');
+    setContractScanNotice('');
+    setContractScanBusy(true);
+    try {
+      const result = await submitMyContractScan('');
+      if (!result.ok) {
+        setContractScanError(result.error ?? 'Gagal menghapus hasil pindaian.');
+        return;
+      }
+      setContractScanNotice('Hasil pindaian dihapus. Silakan unggah berkas pengganti.');
+    } finally {
+      setContractScanBusy(false);
+    }
+  };
 
   const subTabs: Array<{ id: DocumentSubTab; label: string; icon: React.ReactNode }> = [
     { id: 'slip', label: 'Slip Gaji', icon: <Banknote className="w-4 h-4" /> },
@@ -470,16 +630,21 @@ export function DocumentsView({
               <button
                 type="button"
                 onClick={() => {
-                  void downloadContractDocx(currentUser, {
+                  setContractPdfError('');
+                  void downloadContractPdf(currentUser, {
                     ...contractDoc,
                     contractType: contractDoc.contractType ?? currentUser.contractType,
                     signedAt: contractDoc.signedAt || currentUser.contractSignedAt,
-                  });
+                  }).catch(() =>
+                    setContractPdfError(
+                      'Gagal membuat PDF kontrak. Muat ulang halaman lalu coba lagi.'
+                    )
+                  );
                 }}
                 className="h-10 px-4 rounded-xl border border-[#0B2453]/20 bg-white hover:bg-slate-50 text-[#0B2453] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Download className="w-4 h-4" />
-                <span>Unduh Word</span>
+                <span>Unduh PDF</span>
               </button>
               <button
                 type="button"
@@ -490,6 +655,165 @@ export function DocumentsView({
                 <span>Cetak Kontrak</span>
               </button>
             </div>
+          </div>
+
+          {contractPdfError && (
+            <div
+              role="alert"
+              className="no-print rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800"
+            >
+              {contractPdfError}
+            </div>
+          )}
+
+          <div className="no-print rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+              <div>
+                <div className="text-xs font-extrabold text-[#0B2453] inline-flex items-center gap-1.5">
+                  <FileBadge2 className="w-4 h-4 text-[#C69214]" />
+                  <span>Hasil Pindaian Kontrak Bertanda Tangan &amp; Bermaterai</span>
+                </div>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
+                  Unduh PDF, bubuhkan tanda tangan basah + materai Rp10.000, lalu unggah hasil
+                  pindaian (PDF atau foto). Berkas disimpan di Cloudflare R2 dan diverifikasi
+                  Admin HRD.
+                </p>
+              </div>
+              <span
+                className={`shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-extrabold ${contractScanBadgeClass}`}
+              >
+                {contractScanStatus === 'Belum'
+                  ? 'Belum Unggah'
+                  : contractScanStatus === 'Menunggu'
+                    ? 'Menunggu Verifikasi HRD'
+                    : contractScanStatus}
+              </span>
+            </div>
+
+            {contractScanError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-800"
+              >
+                {contractScanError}
+              </div>
+            )}
+            {contractScanNotice && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] font-semibold text-emerald-800">
+                {contractScanNotice}
+              </div>
+            )}
+            {contractScanStatus === 'Ditolak' && contractDoc.signedScanReviewNotes && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800">
+                <div className="font-extrabold">Ditolak HRD — unggah ulang berkas yang benar.</div>
+                <p className="mt-0.5 font-semibold">{contractDoc.signedScanReviewNotes}</p>
+              </div>
+            )}
+
+            {contractDoc.signedScanUrl && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-700 space-y-0.5">
+                <div className="flex items-center gap-1.5 font-bold text-[#0B2453]">
+                  <FileBadge2 className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    {attachmentDisplayName(contractDoc.signedScanUrl)}
+                  </span>
+                </div>
+                {contractDoc.signedScanUploadedAt && (
+                  <div className="text-slate-500">
+                    Diunggah {contractDoc.signedScanUploadedAt}
+                    {contractDoc.signedScanUploadedBy
+                      ? ` oleh ${contractDoc.signedScanUploadedBy}`
+                      : ''}
+                  </div>
+                )}
+                {contractDoc.signedScanReviewStatus === 'Valid' &&
+                  contractDoc.signedScanReviewedBy && (
+                    <div className="font-semibold text-emerald-700">
+                      Diverifikasi {contractDoc.signedScanReviewedBy}
+                      {contractDoc.signedScanReviewedAt
+                        ? ` • ${contractDoc.signedScanReviewedAt}`
+                        : ''}
+                    </div>
+                  )}
+              </div>
+            )}
+
+            {!hasAssignedContract && (
+              <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
+                Unggah aktif setelah Admin HRD menetapkan isi perjanjian kerja Anda. Hubungi HRD
+                bila kontrak belum tersedia.
+              </p>
+            )}
+
+            <input
+              ref={contractScanInputRef}
+              type="file"
+              accept={CONTRACT_SCAN_ACCEPT}
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0] ?? null;
+                event.target.value = '';
+                void handleContractScanUpload(file);
+              }}
+            />
+
+            <div className="flex flex-wrap items-center gap-2">
+              {contractScanStatus !== 'Valid' && (
+                <button
+                  type="button"
+                  disabled={contractScanBusy || !hasAssignedContract}
+                  onClick={() => contractScanInputRef.current?.click()}
+                  className="h-9 px-3 rounded-lg bg-[#0B2453] text-[#F3CA62] text-[11px] font-bold inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  {contractScanBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {contractScanBusy
+                      ? 'Mengunggah…'
+                      : contractDoc.signedScanUrl
+                        ? 'Ganti Hasil Pindaian'
+                        : 'Unggah Hasil Pindaian'}
+                  </span>
+                </button>
+              )}
+              {contractDoc.signedScanUrl && (
+                <>
+                  <button
+                    type="button"
+                    disabled={contractScanBusy}
+                    onClick={() => void handleContractScanOpen()}
+                    className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-[#0B2453] hover:bg-slate-50 inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Lihat / Unduh</span>
+                  </button>
+                  {contractScanStatus !== 'Valid' && (
+                    <button
+                      type="button"
+                      disabled={contractScanBusy}
+                      onClick={() => void handleContractScanDelete()}
+                      className="h-9 px-3 rounded-lg border border-rose-200 bg-rose-50 text-[11px] font-bold text-rose-700 hover:bg-rose-100 inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Hapus</span>
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+
+            {contractScanStatus === 'Valid' && (
+              <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] font-semibold text-emerald-800">
+                Berkas sudah diverifikasi HRD dan dikunci. Hubungi HRD bila perlu menggantinya.
+              </p>
+            )}
+            <p className="text-[11px] text-slate-500">
+              PDF maks. 8 MB, atau foto JPG/PNG/WebP (dikompres otomatis). Berkas hanya dapat
+              dibuka oleh Anda dan Admin HRD.
+            </p>
           </div>
 
           {/* Pengingat cek TTD: hanya tampil selama kontrak belum ditandatangani. */}
@@ -559,7 +883,14 @@ export function DocumentsView({
               }}
             />
 
-            <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+            <div className="pt-4 border-t border-slate-200">
+              <ContractSignatureBlock
+                employee={currentUser}
+                signatureDataUrl={employeeContracts[currentUser.uid]?.signatureDataUrl}
+              />
+            </div>
+
+            <div className="pt-3 border-t border-slate-200 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
               <div className="space-y-2">
                 <div className="text-xs font-bold text-[#0B2453]">Status Tanda Tangan Digital</div>
                 {currentUser.contractSigned ? (
@@ -590,15 +921,6 @@ export function DocumentsView({
                   </div>
                 )}
               </div>
-              {employeeContracts[currentUser.uid]?.signatureDataUrl && (
-                <div className="rounded-xl border border-slate-200 bg-white p-2">
-                  <img
-                    src={employeeContracts[currentUser.uid]?.signatureDataUrl}
-                    alt={`Tanda tangan ${currentUser.name}`}
-                    className="h-16 w-48 object-contain"
-                  />
-                </div>
-              )}
             </div>
           </div>
         </section>
@@ -610,6 +932,15 @@ export function DocumentsView({
           templateTitle={employeeContracts[currentUser.uid]?.templateTitle}
           onSubmit={(signatureDataUrl) => signContract(currentUser.uid, signatureDataUrl)}
           onClose={() => setSignModalOpen(false)}
+        />
+      )}
+
+      {contractScanPreview && (
+        <ImageZoomModal
+          src={contractScanPreview.url}
+          title={contractScanPreview.title}
+          alt={contractScanPreview.title}
+          onClose={() => setContractScanPreview(null)}
         />
       )}
     </div>

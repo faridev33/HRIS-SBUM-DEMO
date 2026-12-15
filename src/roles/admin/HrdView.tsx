@@ -70,6 +70,7 @@ import { NonaktifEmployeePanel } from './NonaktifEmployeePanel';
 import { SupervisorPanelView } from '../supervisor/SupervisorPanelView';
 import { ShiftSwapPolicyPanel } from './ShiftSwapPolicyPanel';
 import { DocumentValidationPanel } from './DocumentValidationPanel';
+import { ContractScanValidationPanel } from './ContractScanValidationPanel';
 import { EmployeeExitGuidePanel } from './EmployeeExitGuidePanel';
 import { InventoryPanel } from './InventoryPanel';
 import { ExitAssetChecklist } from '../../shared/ExitAssetChecklist';
@@ -128,6 +129,7 @@ export function HrdView({
     divisions,
     employeeDocuments,
     employeeDocumentMeta,
+    employeeContracts,
     wibNow,
     canReview,
     reviewLeave,
@@ -457,9 +459,13 @@ export function HrdView({
         const meta = employeeDocumentMeta[emp.uid] ?? {};
         const ktpWaiting = Boolean(docs.ktp) && (meta.ktp?.validationStatus ?? 'Menunggu') === 'Menunggu';
         const kkWaiting = Boolean(docs.kk) && (meta.kk?.validationStatus ?? 'Menunggu') === 'Menunggu';
-        return ktpWaiting || kkWaiting;
+        const contract = employeeContracts[emp.uid];
+        const contractWaiting =
+          Boolean(contract?.signedScanUrl) &&
+          (contract?.signedScanReviewStatus ?? 'Menunggu') === 'Menunggu';
+        return ktpWaiting || kkWaiting || contractWaiting;
       }).length,
-    [employees, employeeDocuments, employeeDocumentMeta]
+    [employees, employeeDocuments, employeeDocumentMeta, employeeContracts]
   );
   const presentToday = attendance.filter((a) => a.date === wibNow.isoDate).length;
 
@@ -601,7 +607,7 @@ export function HrdView({
             },
             {
               id: 'validasi-dokumen',
-              label: `Validasi KTP/KK (${pendingDocValidationCount})`,
+              label: `Validasi Dokumen (${pendingDocValidationCount})`,
               icon: <FileCheck2 className="w-4 h-4 shrink-0" />,
             },
             {
@@ -1516,12 +1522,18 @@ export function HrdView({
       {/* SUBTAB 5b: PENGATURAN LOKASI & RADIUS PRESENSI */}
       {subTab === 'lokasi' && <AttendanceLocationSettingsPanel onShowToast={showToast} />}
 
-      {/* SUBTAB: VALIDASI DOKUMEN KTP & KK */}
+      {/* SUBTAB: VALIDASI DOKUMEN KTP/KK + KONTRAK */}
       {subTab === 'validasi-dokumen' && (
-        <DocumentValidationPanel
-          onOpenDetail={(uid) => onOpenDetail?.(uid)}
-          onShowToast={showToast}
-        />
+        <div className="space-y-4">
+          <ContractScanValidationPanel
+            onOpenDetail={(uid) => onOpenDetail?.(uid)}
+            onShowToast={showToast}
+          />
+          <DocumentValidationPanel
+            onOpenDetail={(uid) => onOpenDetail?.(uid)}
+            onShowToast={showToast}
+          />
+        </div>
       )}
 
       {/* SUBTAB 5: PANEL SUPERVISOR */}

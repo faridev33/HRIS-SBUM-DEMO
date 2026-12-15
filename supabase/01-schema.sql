@@ -187,6 +187,8 @@ CREATE TABLE employee_contracts (
     signature_data_url TEXT NOT NULL DEFAULT '',
     consent_at         TIMESTAMPTZ,
     signed_at          TIMESTAMPTZ,
+    signed_scan_url    TEXT NOT NULL DEFAULT '',
+    signed_scan_uploaded_at TIMESTAMPTZ,
     updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT chk_contract_signature_size CHECK (char_length(signature_data_url) <= 700000)
 );
