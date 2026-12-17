@@ -2,6 +2,7 @@ import React from 'react';
 import type { Employee, EmployeeContractDocument } from '../types/hris';
 import {
   CONTRACT_COMPANY,
+  contractPositionLine,
   parseContractClauses,
   resolveContractIdentity,
 } from '../utils/contractText';
@@ -35,21 +36,25 @@ function IdentityRow({ label, value }: { label: string; value: string }) {
 export function ContractDocumentBody({ employee, document }: ContractDocumentBodyProps) {
   const identity = resolveContractIdentity(employee);
   const articles = parseContractClauses(document.clauses);
+  const contractType = document.contractType ?? employee.contractType;
+  const isPko = contractType === 'PKO';
 
   return (
     <div className="space-y-4">
-      {document.introText.trim() && <p>{document.introText}</p>}
+      {!isPko && document.introText.trim() && <p>{document.introText}</p>}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs space-y-1">
-          <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#C69214]">
-            Pihak Pertama
+      <div className={`grid grid-cols-1 ${isPko ? '' : 'lg:grid-cols-2'} gap-3`}>
+        {!isPko && (
+          <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs space-y-1">
+            <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#C69214]">
+              Pihak Pertama
+            </div>
+            <IdentityRow label="Nama" value={CONTRACT_COMPANY.directorName} />
+            <IdentityRow label="Jabatan" value={CONTRACT_COMPANY.directorTitle} />
+            <IdentityRow label="Bertindak untuk" value={CONTRACT_COMPANY.name} />
+            <IdentityRow label="Alamat" value={CONTRACT_COMPANY.address} />
           </div>
-          <IdentityRow label="Nama" value={CONTRACT_COMPANY.directorName} />
-          <IdentityRow label="Jabatan" value={CONTRACT_COMPANY.directorTitle} />
-          <IdentityRow label="Bertindak untuk" value={CONTRACT_COMPANY.name} />
-          <IdentityRow label="Alamat" value={CONTRACT_COMPANY.address} />
-        </div>
+        )}
         <div className="rounded-xl border border-[#C69214]/35 bg-[#FFFBEB]/55 p-3.5 text-xs space-y-1">
           <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#9A6F0B]">
             Pihak Kedua
@@ -60,11 +65,7 @@ export function ContractDocumentBody({ employee, document }: ContractDocumentBod
           <IdentityRow label="No. HP" value={identity.phone} />
           <IdentityRow
             label="Posisi sebagai"
-            value={
-              identity.placement
-                ? `${identity.position} — ${identity.placement}`
-                : identity.position
-            }
+            value={contractPositionLine(identity, contractType)}
           />
         </div>
       </div>

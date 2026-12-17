@@ -763,7 +763,9 @@ async function photoForFirestore(dataUrl: string): Promise<string> {
  */
 async function purgeMediaFile(value: string | undefined | null): Promise<void> {
   if (typeof value === 'string' && isR2ObjectKey(value)) {
-    await deleteFromR2(value);
+    // Ketat: validasi absensi hanya boleh final kalau foto benar-benar hilang
+    // dari R2. Kegagalan dilempar ke pemanggil agar tidak ada foto yatim.
+    await deleteFromR2(value, { throwOnError: true });
   }
 }
 
@@ -3599,21 +3601,26 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       .map((c) => sanitizeString(c, 4000))
       .filter((c) => c.length >= 5)
       .slice(0, 40);
+    const previous = employeeContracts[uid];
+    const contractType =
+      input.contractType ??
+      previous?.contractType ??
+      employees.find((employee) => employee.uid === uid)?.contractType ??
+      'PKWT';
 
     if (contractNumber.length < 3) {
       return { ok: false, error: 'Nomor surat kontrak minimal 3 karakter.' };
     }
-    if (introText.length < 5) {
+    if (contractType !== 'PKO' && introText.length < 5) {
       return { ok: false, error: 'Kalimat pembuka perjanjian minimal 5 karakter.' };
     }
     if (clauses.length === 0) {
       return { ok: false, error: 'Minimal harus ada 1 pasal perjanjian (minimal 5 karakter).' };
     }
-
-    const previous = employeeContracts[uid];
     const contentChanged =
       Boolean(previous) &&
       (previous.contractNumber !== contractNumber ||
+        previous.contractType !== contractType ||
         previous.introText !== introText ||
         previous.notes !== notes ||
         previous.clauses.length !== clauses.length ||
@@ -3624,7 +3631,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       ...(previous ?? {}),
       uid,
       contractNumber,
-      introText,
+      contractType,
+      introText: contractType === 'PKO' ? '' : introText,
       clauses,
       notes,
       signatureDataUrl: resetSigned ? '' : (previous?.signatureDataUrl ?? ''),
@@ -3898,11 +3906,12 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       .map((c) => sanitizeString(c, 4000))
       .filter((c) => c.length >= 5)
       .slice(0, 40);
+    const isPkoTemplate = input.contractType === 'PKO';
     if (title.length < 3) return { ok: false, error: 'Nama template minimal 3 karakter.' };
     if (contractNumber.length < 3) {
       return { ok: false, error: 'Nomor surat template minimal 3 karakter.' };
     }
-    if (introText.length < 5) {
+    if (!isPkoTemplate && introText.length < 5) {
       return { ok: false, error: 'Kalimat pembuka template minimal 5 karakter.' };
     }
     if (clauses.length === 0) {
@@ -3925,7 +3934,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           ? input.contractType
           : 'PKWT',
       contractNumber,
-      introText,
+      introText: isPkoTemplate ? '' : introText,
       clauses,
       notes,
       createdBy: previous?.createdBy || currentUser.name || 'HRD',
@@ -6090,7 +6099,20 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       mediaToPurge.length > 0
         ? { clockInPhotoUrl: '', clockOutPhotoUrl: '' }
         : {};
-    if (status === 'Valid' && targetRec) {
+    if (mediaToPurge.length > 0) {
+      // Hapus foto lebih dulu. Kalau R2 menolak (mis. 403 karena secret Worker
+      // belum diset), validasi dibatalkan supaya record tetap "Menunggu" dan
+      // foto tetap bisa ditinjau — bukan dikosongkan di DB lalu yatim di R2.
+      try {
+        await Promise.all(mediaToPurge.map((value) => purgeMediaFile(value)));
+      } catch (err) {
+        console.error('Purge media absensi gagal:', err);
+        throw new Error(
+          err instanceof Error
+            ? `Foto absensi gagal dihapus dari Cloudflare R2: ${err.message}`
+            : 'Foto absensi gagal dihapus dari Cloudflare R2. Validasi dibatalkan; coba lagi.'
+        );
+      }
       clearLocalPhotosForRecord(recordId);
     }
     setAttendance((prev) =>
@@ -6117,15 +6139,12 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           ...photoClearPatch,
           updatedAt: serverTimestamp(),
         });
-        await Promise.allSettled(mediaToPurge.map((value) => purgeMediaFile(value)));
       } catch (err) {
         if (prevRecord) {
           setAttendance((prev) => prev.map((a) => (a.id === recordId ? prevRecord : a)));
         }
         handleFirestoreError(err, OperationType.UPDATE, `attendance/${recordId}`);
       }
-    } else {
-      await Promise.allSettled(mediaToPurge.map((value) => purgeMediaFile(value)));
     }
   };
 

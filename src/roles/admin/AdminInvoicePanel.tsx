@@ -70,7 +70,7 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
   const savedInv = mergedPayroll.invoiceSettings ?? DEFAULT_INVOICE_SETTINGS;
 
   const periods = useMemo(
-    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month + 1, 12),
+    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month + 1, 24),
     [wibNow.year, wibNow.month]
   );
   const [selectedPeriodKey, setSelectedPeriodKey] = useState(periods[0].key);

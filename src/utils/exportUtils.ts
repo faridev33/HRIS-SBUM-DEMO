@@ -27,6 +27,9 @@ import { formatPayrollPayoutStatus } from './payrollPayout';
 /** MIME SpreadsheetML; dipakai semua unduhan agar Excel langsung membuka berkas .xls. */
 export const EXCEL_MIME = 'application/vnd.ms-excel;charset=utf-8;';
 
+/** Jumlah worksheet pada ekspor lengkap; label UI mengikuti angka ini. */
+export const FULL_WORKBOOK_SHEET_COUNT = 8;
+
 /** Label peran pada berkas ekspor (3 peran aplikasi). */
 const ROLE_EXPORT_LABELS: Record<UserRole, string> = {
   hrd: 'HRD Admin',
@@ -42,8 +45,31 @@ export interface ExcelSheet {
   columnWidths?: number[];
 }
 
+/**
+ * Buang karakter yang tidak sah di XML 1.0 (mis. kontrol dari copy-paste)
+ * supaya Excel tidak menolak berkas sebagai rusak. Surrogate pair valid
+ * (emoji) tetap dipertahankan.
+ */
+function stripInvalidXmlChars(value: string): string {
+  let out = '';
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (
+      code === 0x9 ||
+      code === 0xa ||
+      code === 0xd ||
+      (code >= 0x20 && code <= 0xd7ff) ||
+      (code >= 0xe000 && code <= 0xfffd) ||
+      (code >= 0x10000 && code <= 0x10ffff)
+    ) {
+      out += char;
+    }
+  }
+  return out;
+}
+
 function xmlEscape(val: string | number | boolean | undefined | null): string {
-  return String(val ?? '')
+  return stripInvalidXmlChars(String(val ?? ''))
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -985,7 +1011,7 @@ export interface FullExportDataset {
 
 /**
  * Generates a single Microsoft Excel SpreadsheetML (.xls) workbook containing
- * ALL HRIS & Attendance result tables across 7 dedicated worksheets.
+ * ALL HRIS & Attendance result tables across 8 dedicated worksheets.
  */
 export function buildExcelWorkbookXml(data: FullExportDataset): string {
   const payoutByUid = new Map(
@@ -1166,6 +1192,27 @@ export function buildExcelWorkbookXml(data: FullExportDataset): string {
       ]),
     },
     {
+      name: 'Jadwal',
+      headers: [
+        'ID',
+        'NIK',
+        'Tanggal',
+        'Shift',
+        'Lokasi',
+        'Catatan',
+        'Status Tugas',
+      ],
+      rows: data.schedules.map((schedule) => [
+        schedule.id,
+        schedule.nik,
+        schedule.date,
+        schedule.shiftCode,
+        schedule.location,
+        schedule.notes || '-',
+        schedule.patrolCompleted ? 'Selesai' : 'Terjadwal',
+      ]),
+    },
+    {
       name: 'Exit Clearance',
       headers: ['ID', 'NIK', 'Nama', 'Divisi', 'Hari Terakhir', 'Checklist', 'Alasan', 'Status'],
       rows: data.exitClearances.map((ex) => [
@@ -1185,60 +1232,7 @@ export function buildExcelWorkbookXml(data: FullExportDataset): string {
 }
 
 /**
- * Generates a complete JSON export archive of all HRIS records and payroll recap.
- */
-export function buildFullJsonExport(data: FullExportDataset): string {
-  const payrollSummary = data.employees.map((emp) => ({
-    nik: emp.nik,
-    name: emp.name,
-    division: emp.division,
-    ...calculatePayslip(
-      emp,
-      data.periodKey,
-      data.periodLabel,
-      data.attendance,
-      data.overtimes,
-      data.payslipComponents ?? [],
-      data.payrollSettings ?? DEFAULT_PAYROLL_SETTINGS,
-      data.userPayrollConfigs?.[emp.uid],
-      data.periodIncomes ?? [],
-      data.leaves
-    ),
-  }));
-
-  const payload = {
-    company: 'PT Sinar Bunga Mas (One Stop Business Services)',
-    exportedAtWib: data.exportedAtWib,
-    scope: data.scopeLabel,
-    payrollPeriod: data.periodLabel,
-    totals: {
-      employees: data.employees.length,
-      attendance: data.attendance.length,
-      leaves: data.leaves.length,
-      overtimes: data.overtimes.length,
-      shiftSwaps: data.shiftSwaps.length,
-      exitClearances: data.exitClearances.length,
-      schedules: data.schedules.length,
-      payrollPayouts: (data.payrollPayouts ?? []).length,
-    },
-    data: {
-      employees: data.employees,
-      attendance: data.attendance,
-      leaves: data.leaves,
-      overtimes: data.overtimes,
-      shiftSwaps: data.shiftSwaps,
-      exitClearances: data.exitClearances,
-      schedules: data.schedules,
-      payrollSummary,
-      payrollPayouts: data.payrollPayouts ?? [],
-    },
-  };
-
-  return JSON.stringify(payload, null, 2);
-}
-
-/**
- * Triggers a browser file download cleanly for any text/XML/CSV/JSON export.
+ * Triggers a browser file download cleanly for any text/XML/CSV export.
  */
 export function downloadTextFile(filename: string, content: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });
@@ -1246,8 +1240,11 @@ export function downloadTextFile(filename: string, content: string, mimeType: st
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;
+  link.rel = 'noopener';
+  link.style.display = 'none';
   document.body.appendChild(link);
   link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  link.remove();
+  // Jangan cabut URL sebelum peramban sempat memulai unduhan (Safari/Firefox).
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

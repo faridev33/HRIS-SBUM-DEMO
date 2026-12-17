@@ -93,7 +93,7 @@ export function AdminPayrollPanel({
   const mergedSettings = useMemo(() => mergePayrollSettings(payrollSettings), [payrollSettings]);
 
   const periods = useMemo(
-    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month + 1, 12),
+    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month + 1, 24),
     [wibNow.year, wibNow.month]
   );
   const [selectedPeriodKey, setSelectedPeriodKey] = useState(periods[0].key);
@@ -507,6 +507,10 @@ export function AdminPayrollPanel({
     const q = search.trim().toLowerCase();
     return employees
       .filter((emp) => {
+        // Karyawan yang belum bergabung pada periode ini tidak boleh masuk rekap:
+        // komponen tunjangan dibayar penuh, jadi barisnya tetap berisi uang
+        // (mis. Rp 1,3 juta) walau hari hadirnya 0 pada periode sebelum ia masuk.
+        if (emp.joinDate && emp.joinDate > periodRange.endDate) return false;
         if (statusFilter === 'active' && !emp.active) return false;
         if (statusFilter === 'inactive' && emp.active) return false;
         if (divisionFilter !== 'ALL' && emp.division !== divisionFilter) return false;
@@ -519,7 +523,21 @@ export function AdminPayrollPanel({
         );
       })
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [employees, search, divisionFilter, statusFilter]);
+  }, [employees, search, divisionFilter, statusFilter, periodRange.endDate]);
+
+  // Presensi dikelompokkan sekali per karyawan. Dulu seluruh 26 ribu baris
+  // dipindai ulang untuk tiap karyawan (54 slip × 26 ribu = panel beku ±5 detik).
+  const attendanceByUid = useMemo(() => {
+    const map = new Map<string, typeof attendance>();
+    for (const record of attendance) {
+      const uid = record.uid;
+      if (!uid) continue;
+      const bucket = map.get(uid);
+      if (bucket) bucket.push(record);
+      else map.set(uid, [record]);
+    }
+    return map;
+  }, [attendance]);
 
   const allRowsWithSlip = useMemo(() => {
     return filteredEmployees.map((emp) => ({
@@ -529,7 +547,7 @@ export function AdminPayrollPanel({
         emp,
         selectedPeriod.key,
         selectedPeriod.label,
-        attendance,
+        attendanceByUid.get(emp.uid) ?? [],
         overtimes,
         payslipComponents,
         payrollSettings,
@@ -542,7 +560,7 @@ export function AdminPayrollPanel({
     filteredEmployees,
     selectedPeriod.key,
     selectedPeriod.label,
-    attendance,
+    attendanceByUid,
     overtimes,
     payslipComponents,
     payrollSettings,
@@ -632,7 +650,8 @@ export function AdminPayrollPanel({
       payrollSettings,
       userPayrollConfigs,
       periodIncomes,
-      freshPayouts
+      freshPayouts,
+      leaves
     );
     downloadTextFile(`rekap-gaji-sbum-${selectedPeriod.key}.xls`, xml, EXCEL_MIME);
     onShowToast(

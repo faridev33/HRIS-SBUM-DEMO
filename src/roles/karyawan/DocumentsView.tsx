@@ -38,6 +38,7 @@ import { SbumBadgeIcon } from '../../shared/SbumLogo';
 import { ContractDocumentBody } from '../../shared/ContractDocumentBody';
 import { ContractSignatureBlock } from '../../shared/ContractSignatureBlock';
 import { downloadContractPdf } from '../../utils/contractPdf';
+import { contractHeaderSubtitle } from '../../utils/contractText';
 import {
   CONTRACT_SCAN_ACCEPT,
   CONTRACT_SCAN_IMAGE_MAX_BYTES,
@@ -869,7 +870,7 @@ export function DocumentsView({
                 {contractTypeFullLabel(currentUser.contractType)}
               </div>
               <div className="text-xs font-semibold text-[#9A6F0B]">
-                PT SINAR BUNGA MAS — ONE STOP BUSINESS SERVICES
+                {contractHeaderSubtitle(contractDoc.contractType ?? currentUser.contractType)}
               </div>
             </div>
 

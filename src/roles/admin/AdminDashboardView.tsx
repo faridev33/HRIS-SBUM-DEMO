@@ -265,7 +265,7 @@ export function AdminDashboardView({
     },
     {
       label: 'Export Semua',
-      sub: 'Excel 7 Sheet & per kategori',
+      sub: 'Excel 8 Sheet & per kategori',
       icon: <FileSpreadsheet className="w-5 h-5 text-[#9B710D]" />,
       accent: 'bg-[#FFF8E6] border-[#F3D88B]',
       onClick: () => onOpenHrdSubTab('export'),

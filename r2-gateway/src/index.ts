@@ -374,6 +374,107 @@ export default {
     const callerUid = payload.sub;
     const isBootstrap = (payload.email ?? '').toLowerCase() === env.BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
 
+    // POST /attendance-purge — sapu foto absensi yatim di bucket.
+    //
+    // Objek di folder `attendance/` hanya berguna selama dirujuk kolom
+    // `attendance_records.clock_in_photo_url` / `clock_out_photo_url`.
+    // Thumbnail (`..._t.jpg`) ikut dianggap yatim bila foto induknya tidak
+    // dirujuk. Endpoint dipakai untuk membersihkan sisa thumbnail dari record
+    // yang sudah divalidasi sebelum purge thumbnail diperbaiki; tanpa ini
+    // wajah karyawan tetap tersimpan di R2 tanpa referensi database.
+    if (request.method === 'POST' && url.pathname === '/attendance-purge') {
+      const isHrdActor =
+        isBootstrap || (await isHrdOrSupervisor(callerUid, callerUid, env, false));
+      if (!isHrdActor) {
+        return json({ error: 'Hanya HRD yang boleh membersihkan media absensi.' }, 403, cors);
+      }
+      if (!env.SUPABASE_SERVICE_ROLE_KEY) {
+        return json({ error: 'SUPABASE_SERVICE_ROLE_KEY belum diset pada Worker.' }, 500, cors);
+      }
+      const apply = url.searchParams.get('apply') === '1';
+
+      try {
+        const referenced = new Set<string>();
+        const pageSize = 1000;
+        for (let offset = 0; ; offset += pageSize) {
+          const res = await fetch(
+            `${env.SUPABASE_URL}/rest/v1/attendance_records?select=clock_in_photo_url,clock_out_photo_url&order=id.asc&limit=${pageSize}&offset=${offset}`,
+            {
+              headers: {
+                apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+                Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+              },
+            }
+          );
+          if (!res.ok) {
+            return json(
+              { error: `Gagal membaca attendance_records (HTTP ${res.status}).` },
+              502,
+              cors
+            );
+          }
+          const rows = (await res.json()) as Array<{
+            clock_in_photo_url?: string | null;
+            clock_out_photo_url?: string | null;
+          }>;
+          for (const row of rows) {
+            for (const value of [row.clock_in_photo_url, row.clock_out_photo_url]) {
+              if (typeof value === 'string' && value.startsWith('attendance/')) {
+                referenced.add(value);
+              }
+            }
+          }
+          if (rows.length < pageSize) break;
+        }
+
+        const objects: string[] = [];
+        let cursor: string | undefined;
+        do {
+          const listed = await env.HRIS_BUCKET.list({ prefix: 'attendance/', limit: 1000, cursor });
+          for (const object of listed.objects) objects.push(object.key);
+          cursor = listed.truncated ? listed.cursor : undefined;
+        } while (cursor);
+
+        const stale = objects.filter((key) => {
+          if (referenced.has(key)) return false;
+          const baseKey = key.replace(/_t(\.[a-z0-9]+)$/i, '$1');
+          return baseKey === key || !referenced.has(baseKey);
+        });
+
+        const deleted: string[] = [];
+        if (apply) {
+          for (let i = 0; i < stale.length; i += 1000) {
+            const batch = stale.slice(i, i + 1000);
+            await env.HRIS_BUCKET.delete(batch);
+            deleted.push(...batch);
+          }
+        }
+
+        return json(
+          {
+            ok: true,
+            applied: apply,
+            scanned: objects.length,
+            referenced: referenced.size,
+            stale: stale.length,
+            deleted: deleted.length,
+            sample: stale.slice(0, 20),
+          },
+          200,
+          cors
+        );
+      } catch (err) {
+        return json(
+          {
+            error: 'Pembersihan media absensi gagal.',
+            detail: err instanceof Error ? err.message : String(err),
+          },
+          500,
+          cors
+        );
+      }
+    }
+
     // POST /upload
     if (request.method === 'POST' && url.pathname === '/upload') {
       const form = await request.formData();

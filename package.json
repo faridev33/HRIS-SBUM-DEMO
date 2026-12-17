@@ -13,6 +13,8 @@
     "test": "node scripts/run-utils-tests.mjs",
     "demo:sql": "node scripts/generate-demo-sql.mjs",
     "demo:check": "node scripts/verify-demo-sql.mjs",
+    "skema:cek": "node scripts/check-schema.mjs",
+    "demo:seed2y": "node scripts/seed-demo-2years.mjs all",
     "push:check": "npx -y deno@2 check supabase/functions/_shared/webpush.ts supabase/functions/send-push/index.ts scripts/verify-send-push.ts && npx -y deno@2 run --allow-env --allow-import scripts/verify-send-push.ts",
     "vapid:generate": "node scripts/generate-vapid-keys.mjs",
     "versi": "node scripts/rilis.mjs status",

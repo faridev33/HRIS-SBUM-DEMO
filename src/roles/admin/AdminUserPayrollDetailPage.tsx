@@ -130,7 +130,7 @@ export function AdminUserPayrollDetailPage({
   const mergedSettings = useMemo(() => mergePayrollSettings(payrollSettings), [payrollSettings]);
 
   const periods = useMemo(
-    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month + 1, 12),
+    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month + 1, 24),
     [wibNow.year, wibNow.month]
   );
   const [periodKey, setPeriodKey] = useState(initialPeriodKey);

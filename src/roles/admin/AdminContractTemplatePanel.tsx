@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock3,
   FilePlus2,
+  FileText,
   Layers,
   Pencil,
   Plus,
@@ -121,6 +122,14 @@ export function AdminContractTemplatePanel({ onShowToast }: AdminContractTemplat
     setForm(buildTemplateForm(wibNow.year));
   };
 
+  const openPkoCreate = () => {
+    setForm({
+      ...buildTemplateForm(wibNow.year, 'PKO'),
+      title: 'PKO - Mitra Operasional Penjualan',
+      introText: '',
+    });
+  };
+
   const handleSave = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!form || saving) return;
@@ -129,7 +138,7 @@ export function AdminContractTemplatePanel({ onShowToast }: AdminContractTemplat
       onShowToast('Nama template minimal 3 karakter.');
       return;
     }
-    if (form.introText.trim().length < 5) {
+    if (form.contractType !== 'PKO' && form.introText.trim().length < 5) {
       onShowToast('Kalimat pembuka template minimal 5 karakter.');
       return;
     }
@@ -144,7 +153,7 @@ export function AdminContractTemplatePanel({ onShowToast }: AdminContractTemplat
         title: form.title.trim(),
         contractType: form.contractType,
         contractNumber: form.contractNumber.trim(),
-        introText: form.introText.trim(),
+        introText: form.contractType === 'PKO' ? '' : form.introText.trim(),
         clauses: cleanClauses,
         notes: form.notes.trim(),
       };
@@ -258,14 +267,24 @@ export function AdminContractTemplatePanel({ onShowToast }: AdminContractTemplat
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={openCreate}
-            className="h-10 px-4 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
-          >
-            <FilePlus2 className="w-4 h-4" />
-            <span>Buat Template</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={openPkoCreate}
+              className="h-10 px-4 rounded-xl border border-[#C69214] bg-[#FFFBEB] hover:bg-[#FCEEC5] text-[#0B2453] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <FileText className="w-4 h-4" />
+              <span>Template PKO</span>
+            </button>
+            <button
+              type="button"
+              onClick={openCreate}
+              className="h-10 px-4 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <FilePlus2 className="w-4 h-4" />
+              <span>Buat Template</span>
+            </button>
+          </div>
         </div>
 
         {contractTemplates.length === 0 ? (
@@ -395,16 +414,21 @@ export function AdminContractTemplatePanel({ onShowToast }: AdminContractTemplat
                 </span>
                 <select
                   value={form.contractType}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const contractType = e.target.value as Employee['contractType'];
                     setForm((prev) =>
                       prev
                         ? {
                             ...prev,
-                            contractType: e.target.value as Employee['contractType'],
+                            contractType,
+                            introText:
+                              contractType === 'PKO'
+                                ? ''
+                                : prev.introText.trim() || DEFAULT_INTRO,
                           }
                         : prev
-                    )
-                  }
+                    );
+                  }}
                   className={`${inputClass} font-semibold`}
                 >
                   <option value="PKWT">PKWT</option>
@@ -433,21 +457,28 @@ export function AdminContractTemplatePanel({ onShowToast }: AdminContractTemplat
               </span>
             </label>
 
-            <label className="block space-y-1.5">
-              <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                Kalimat Pembuka
-              </span>
-              <textarea
-                required
-                rows={3}
-                maxLength={600}
-                value={form.introText}
-                onChange={(e) =>
-                  setForm((prev) => (prev ? { ...prev, introText: e.target.value } : prev))
-                }
-                className={textareaClass}
-              />
-            </label>
+            {form.contractType === 'PKO' ? (
+              <p className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[11px] font-semibold text-amber-900">
+                PKO tidak memakai kalimat pembuka. PDF langsung menampilkan identitas
+                Pihak Kedua setelah judul, sesuai dokumen operasional.
+              </p>
+            ) : (
+              <label className="block space-y-1.5">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                  Kalimat Pembuka
+                </span>
+                <textarea
+                  required
+                  rows={3}
+                  maxLength={600}
+                  value={form.introText}
+                  onChange={(e) =>
+                    setForm((prev) => (prev ? { ...prev, introText: e.target.value } : prev))
+                  }
+                  className={textareaClass}
+                />
+              </label>
+            )}
 
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">

@@ -246,20 +246,54 @@ export async function fetchR2ThumbnailBlobUrl(objectKey: string): Promise<string
   }
 }
 
-export async function deleteFromR2(objectKey: string): Promise<void> {
-  const cached = blobUrlCache.get(objectKey);
-  if (cached) {
-    URL.revokeObjectURL(cached);
-    blobUrlCache.delete(objectKey);
+/**
+ * Hapus media (dan thumbnail turunannya) dari R2.
+ *
+ * Default best-effort: kegagalan tidak menggagalkan alur pemanggil. Dengan
+ * `throwOnError`, kegagalan dilempar supaya pemanggil (validasi absensi) bisa
+ * membatalkan aksi daripada meninggalkan foto yatim tanpa referensi database.
+ * Balasan 404 dianggap sukses (objek sudah tidak ada).
+ */
+export async function deleteFromR2(
+  objectKey: string,
+  options: { throwOnError?: boolean } = {}
+): Promise<void> {
+  // Foto absensi diunggah bersama thumbnail turunannya (`..._t.jpg`); keduanya
+  // harus dihapus, kalau tidak sisa wajah tetap tersimpan di R2 setelah validasi.
+  const thumbKey = r2ThumbnailKey(objectKey);
+  const targets = thumbKey && thumbKey !== objectKey ? [objectKey, thumbKey] : [objectKey];
+  for (const key of targets) {
+    const cached = blobUrlCache.get(key);
+    if (cached) {
+      URL.revokeObjectURL(cached);
+      blobUrlCache.delete(key);
+    }
+    missingThumbnailKeys.delete(key);
   }
-  if (!isR2StorageConfigured()) return;
+  if (!isR2StorageConfigured()) {
+    if (options.throwOnError) {
+      throw new Error('Penyimpanan Cloudflare R2 belum dikonfigurasi pada aplikasi ini.');
+    }
+    return;
+  }
   try {
     const token = await getAccessToken();
-    await fetch(`${R2_GATEWAY_URL}/file?key=${encodeURIComponent(objectKey)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` },
-    });
-  } catch {
+    const responses = await Promise.all(
+      targets.map((key) =>
+        fetch(`${R2_GATEWAY_URL}/file?key=${encodeURIComponent(key)}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        })
+      )
+    );
+    const failed = responses.find((response) => !response.ok && response.status !== 404);
+    if (failed && options.throwOnError) {
+      throw new Error(`Cloudflare R2 menolak penghapusan media (HTTP ${failed.status}).`);
+    }
+  } catch (err) {
+    if (options.throwOnError) {
+      throw err instanceof Error ? err : new Error('Gagal menghapus media dari Cloudflare R2.');
+    }
     // Best-effort cleanup in R2
   }
 }

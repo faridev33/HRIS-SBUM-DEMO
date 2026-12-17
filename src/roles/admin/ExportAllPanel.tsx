@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Download,
-  FileJson,
   FileSpreadsheet,
   FileText,
   Printer,
@@ -15,11 +14,11 @@ import {
 import { useHris } from '../../context/HrisContext';
 import {
   EXCEL_MIME,
+  FULL_WORKBOOK_SHEET_COUNT,
   buildAttendanceExcel,
   buildEmployeesExcel,
   buildExcelWorkbookXml,
   buildExitClearancesExcel,
-  buildFullJsonExport,
   buildLeavesExcel,
   buildOvertimesExcel,
   buildPayrollRecapExcel,
@@ -195,37 +194,14 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
   };
 
   const handleExportAllExcel = async () => {
-    if (payrollPayoutLoad !== 'ready') {
-      notify(
-        payrollPayoutLoad === 'error'
-          ? 'Status transfer gaji gagal dimuat. Muat ulang sebelum mengekspor laporan lengkap.'
-          : 'Status transfer gaji masih dimuat. Coba lagi sebentar lagi.'
-      );
-      return;
-    }
     const exportData = await freshFullExportDataset();
     if (!exportData) return;
     const xml = buildExcelWorkbookXml(exportData);
     const filename = `${prefix}-laporan-lengkap-${wibNow.isoDate}.xls`;
     downloadTextFile(filename, xml, EXCEL_MIME);
-    notify(`Berhasil export semua hasil ke Excel (${filename} • 7 sheet).`);
-  };
-
-  const handleExportAllJson = async () => {
-    if (payrollPayoutLoad !== 'ready') {
-      notify(
-        payrollPayoutLoad === 'error'
-          ? 'Status transfer gaji gagal dimuat. Muat ulang sebelum membuat backup lengkap.'
-          : 'Status transfer gaji masih dimuat. Coba lagi sebentar lagi.'
-      );
-      return;
-    }
-    const exportData = await freshFullExportDataset();
-    if (!exportData) return;
-    const json = buildFullJsonExport(exportData);
-    const filename = `${prefix}-backup-lengkap-${wibNow.isoDate}.json`;
-    downloadTextFile(filename, json, 'application/json;charset=utf-8;');
-    notify(`Berhasil export arsip lengkap JSON (${filename}).`);
+    notify(
+      `Berhasil export semua hasil ke Excel (${filename} • ${FULL_WORKBOOK_SHEET_COUNT} sheet).`
+    );
   };
 
   const handlePrintPdf = () => {
@@ -261,14 +237,6 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
         'Gaji pokok, tunjangan, lembur disetujui, BPJS, potongan, Take Home Pay, status & nominal transfer',
       icon: <Banknote className="w-4 h-4 text-emerald-700" />,
       onExport: async () => {
-        if (payrollPayoutLoad !== 'ready') {
-          notify(
-            payrollPayoutLoad === 'error'
-              ? 'Status transfer gaji gagal dimuat. Muat ulang sebelum mengekspor rekap gaji.'
-              : 'Status transfer gaji masih dimuat. Coba lagi sebentar lagi.'
-          );
-          return;
-        }
         let freshPayouts: PayrollPayout[];
         try {
           freshPayouts = await loadPayrollPayouts(period.key, { fresh: true });
@@ -293,7 +261,8 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
             payrollSettings,
             userPayrollConfigs,
             periodIncomes,
-            freshPayouts
+            freshPayouts,
+            dataset.leaves
           ),
           EXCEL_MIME
         );
@@ -369,7 +338,7 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
       {/* All-in-One Master Export Card */}
       <section
         aria-labelledby="export-all-heading"
-        className="rounded-3xl bg-white p-5 sm:p-6 shadow-[0_6px_24px_rgba(11,36,83,0.06)] border border-slate-200/80 space-y-4"
+        className="no-print rounded-3xl bg-white p-5 sm:p-6 shadow-[0_6px_24px_rgba(11,36,83,0.06)] border border-slate-200/80 space-y-4"
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
@@ -386,7 +355,7 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
             </div>
             <p className="mt-1 text-xs text-slate-600">
               Cakupan: <strong className="text-[#0B2453]">{dataset.scopeLabel}</strong> &bull;
-              Siap dibuka di Microsoft Excel, Google Sheets, atau arsip PDF/JSON.
+              Siap dibuka di Microsoft Excel, Google Sheets, atau arsip PDF.
             </p>
           </div>
 
@@ -412,36 +381,18 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
           </div>
         </div>
 
-        {/* 3 Primary All-in-One Export Actions */}
-        <div className="no-print grid grid-cols-1 sm:grid-cols-3 gap-3">
+        {/* 2 Primary All-in-One Export Actions */}
+        <div className="no-print grid grid-cols-1 sm:grid-cols-2 gap-3">
           <button
             type="button"
             onClick={() => void handleExportAllExcel()}
-            disabled={payrollPayoutLoad !== 'ready'}
-            title={
-              payrollPayoutLoad === 'ready'
-                ? 'Unduh laporan lengkap'
-                : 'Tunggu status transfer gaji selesai dimuat'
-            }
-            className="h-12 px-4 rounded-2xl bg-gradient-to-r from-[#0B2453] to-[#163A7A] hover:brightness-110 text-white text-xs sm:text-sm font-extrabold shadow-md inline-flex items-center justify-center gap-2 cursor-pointer transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            title="Unduh laporan lengkap semua modul"
+            className="h-12 px-4 rounded-2xl bg-gradient-to-r from-[#0B2453] to-[#163A7A] hover:brightness-110 text-white text-xs sm:text-sm font-extrabold shadow-md inline-flex items-center justify-center gap-2 cursor-pointer transition-all"
           >
             <FileSpreadsheet className="w-4 h-4 text-[#F3CA62] shrink-0" />
-            <span className="whitespace-nowrap">Export Semua (Excel 7 Sheet)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleExportAllJson()}
-            disabled={payrollPayoutLoad !== 'ready'}
-            title={
-              payrollPayoutLoad === 'ready'
-                ? 'Unduh backup JSON lengkap'
-                : 'Tunggu status transfer gaji selesai dimuat'
-            }
-            className="h-12 px-4 rounded-2xl bg-gradient-to-r from-[#D4A424] to-[#A6760B] hover:brightness-105 text-white text-xs sm:text-sm font-extrabold shadow-md inline-flex items-center justify-center gap-2 cursor-pointer transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <FileJson className="w-4 h-4 shrink-0" />
-            <span className="whitespace-nowrap">Export Semua (JSON Backup)</span>
+            <span className="whitespace-nowrap">
+              Export Semua (Excel {FULL_WORKBOOK_SHEET_COUNT} Sheet)
+            </span>
           </button>
 
           <button
@@ -457,8 +408,8 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
           <div className="space-y-1">
             <p className="text-[11px] font-semibold text-slate-500">
               {payrollPayoutLoad === 'error'
-                ? 'Status transfer gaji gagal dimuat; ekspor lengkap diblokir agar tidak ada bukti yang hilang.'
-                : 'Menunggu status transfer gaji sebelum ekspor lengkap...'}
+                ? 'Status transfer gaji gagal dimuat. Ekspor akan mencoba memuat ulang status transfer saat ditekan.'
+                : 'Menunggu status transfer gaji. Ekspor tetap bisa ditekan dan akan memuat ulang saat berjalan.'}
             </p>
             {payrollPayoutLoad === 'error' && payrollPayoutError && (
               <p className="text-[11px] font-mono text-rose-700 break-words">
@@ -469,8 +420,7 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
         )}
         {payrollPayoutLoad === 'ready' && (
           <p className="text-[11px] text-slate-500">
-            Laporan lengkap & backup JSON memuat status, nominal, tanggal, referensi, dan pencatat
-            transfer.
+            Laporan lengkap memuat status, nominal, tanggal, referensi, dan pencatat transfer.
           </p>
         )}
 
@@ -507,8 +457,8 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
             }`}
           >
             {payrollPayoutLoad === 'error'
-              ? 'Status transfer gaji gagal dimuat. Ekspor Rekap Gaji diblokir agar rekap tidak salah.'
-              : 'Memuat status transfer gaji...'}
+              ? 'Status transfer gaji gagal dimuat. Ekspor Rekap Gaji akan mencoba memuat ulang status transfer saat ditekan.'
+              : 'Memuat status transfer gaji. Ekspor tetap bisa ditekan dan akan memuat ulang saat berjalan.'}
             {payrollPayoutLoad === 'error' && (
               <button
                 type="button"
@@ -649,7 +599,7 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
       </section>
 
       {scope === 'all' && isR2StorageConfigured() && (
-        <section className="rounded-3xl border border-amber-200/80 bg-gradient-to-br from-amber-50/70 via-white to-white p-5 sm:p-6 shadow-xs">
+        <section className="no-print rounded-3xl border border-amber-200/80 bg-gradient-to-br from-amber-50/70 via-white to-white p-5 sm:p-6 shadow-xs">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h3 className="text-sm sm:text-base font-extrabold text-[#0B2453]">

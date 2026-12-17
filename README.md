@@ -1,6 +1,6 @@
 # DEMO — Absensi GPS & HRIS Terpadu PT Sinar Bunga Mas
 
-> Aplikasi demo presensi (GPS + kamera live ber-watermark, QR pos/area) dan HRIS terpadu PT Sinar Bunga Mas — bisa dicoba dalam hitungan menit dengan 50 akun siap pakai.
+> Aplikasi demo presensi (GPS + kamera live ber-watermark, QR pos/area) dan HRIS terpadu PT Sinar Bunga Mas — bisa dicoba dalam hitungan menit dengan 70 akun siap pakai dan riwayat 2 tahun.
 
 [![React](https://img.shields.io/badge/React-19.0.1-61DAFB?logo=react&logoColor=black)](https://react.dev)
 [![TypeScript](https://img.shields.io/badge/TypeScript-7.0.2-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
@@ -15,11 +15,11 @@
 
 Pencatatan kehadiran yang masih manual (buku absen atau Excel) membuat rekap keterlambatan, lembur, dan cuti rawan salah hitung; validasi KTP/KK tercecer, pengajuan izin–lembur–tukar shift lewat pesan pribadi, dan slip gaji harus dihitung ulang tiap periode — termasuk PPh 21 dan potongan BPJS. Semuanya tidak terpusat, sehingga HRD dan supervisor bekerja dari data yang berbeda.
 
-Aplikasi ini menyatukan seluruh alur tersebut dalam satu antarmuka web: karyawan absen memakai titik GPS dan kamera live ber-watermark, supervisor serta HRD memvalidasi dari panel yang sama, lalu jadwal shift, pengajuan, dokumen kontrak, invoice klien, dan slip gaji (dengan Kertas Kerja PPh 21) dihitung dari satu sumber data. Versi **DEMO** di folder ini memakai proyek Supabase dan bucket Cloudflare R2 yang **terpisah dari produksi**, dilengkapi 50 akun demo dan ±3 bulan data simulasi supaya bisa langsung dinilai tanpa menyentuh data sungguhan.
+Aplikasi ini menyatukan seluruh alur tersebut dalam satu antarmuka web: karyawan absen memakai titik GPS dan kamera live ber-watermark, supervisor serta HRD memvalidasi dari panel yang sama, lalu jadwal shift, pengajuan, dokumen kontrak, invoice klien, dan slip gaji (dengan Kertas Kerja PPh 21) dihitung dari satu sumber data. Versi **DEMO** di folder ini memakai proyek Supabase dan bucket Cloudflare R2 yang **terpisah dari produksi**, dilengkapi 70 akun demo dan simulasi 2 tahun (Januari 2025 sampai hari ini) supaya bisa langsung dinilai tanpa menyentuh data sungguhan.
 
 ## Tangkapan Layar
 
-![Halaman login dengan pemilih 50 akun demo](screenshots/01-login.png)
+![Halaman login dengan pemilih akun demo](screenshots/01-login.png)
 *Halaman login: 3 tab akun demo (HRD 4, Supervisor 6, Karyawan 40) — satu klik langsung masuk. Daftar lengkap ada di [Akun Demo](#akun-demo).*
 
 ![Beranda admin HRD dan status koneksi cloud](screenshots/02-hrd-dashboard.png)
@@ -41,6 +41,7 @@ Aplikasi ini menyatukan seluruh alur tersebut dalam satu antarmuka web: karyawan
 - **Payroll & pajak** — slip gaji per periode (bulan kalender atau cut-off), penghasilan periodik (THR/bonus), potongan BPJS & PPh 21, Kertas Kerja PPh 21 dengan rekap bulanan (Januari–Desember, input tahun) dan total setahun penuh (biaya jabatan, PTKP/PKP, PPh Pasal 21 Desember), serta ekspor Excel/CSV per bulan atau setahun dengan cek-list kolom (termasuk Nama/Nomor REG, NPWP, data BPJS, dan rekap PPh 21) dan lembar rekap PTKP/TER.
 - **Bukti transfer gaji** — HRD menandai gaji periode yang sudah masuk rekening (nominal, tanggal, referensi bank, dan screenshot bukti opsional); karyawan melihat status **Sudah/Belum ditransfer** beserta tanggal, rekening tujuan, referensi, dan bukti gambar langsung di slip. Nominal & rekening disnapshot saat transfer agar bukti tidak berubah bila absensi dikoreksi. Setiap pencatatan, perubahan, dan pembatalan tercatat di riwayat audit (aktor + waktu).
 - **Asisten AI (HRD)** — menu **AI** berisi chatbot untuk pekerjaan HRD/Admin dan **histori percakapan** yang dipakai ulang lewat pencarian RAG lokal (TF-IDF + cosine, tanpa indeks vektor eksternal). Base URL, kunci API, dan model diatur dari **Pengaturan → Asisten AI** dan disimpan hanya di perangkat: tombol *Cek Base & Muat Model* menguji `GET /models` lalu mengisi daftar model otomatis, ditambah tombol *Uji Kirim* untuk membuktikan `POST /chat/completions` benar-benar menjawab. Jawaban model dirender sebagai **Markdown** (tebal, miring, daftar, blok kode, kutipan, dan **tabel GFM**) oleh parser lokal `src/utils/markdown.ts` — tanpa `dangerouslySetInnerHTML`, dan tautan `javascript:` otomatis ditolak.
+- **Perintah AI untuk HRD** — selain tanya-jawab, chat AI menjalankan aksi yang dihitung aplikasi dari data nyata: `cek input data user menggunakan excel` + lampiran (validasi baris sebelum impor), `tambahkan divisi Marketing`, `tambahkan shift Malam untuk divisi Security jam 22:00-06:00`, `cek apakah user akan 26 hari kerja bulan ini`, `cek apakah slip gaji masuk`, dan `buat jadwal Security minggu depan` (bentrok dengan jadwal lama dilewati, tidak ditimpa). Pembuatan akun, divisi, dan shift selalu lewat kartu konfirmasi; hasil audit hari kerja/slip gaji bisa diunduh Excel/CSV/Markdown, dan slip yang gagal dibuat muncul di Panel Notifikasi HRD. Pembuatan akun massal (10 akun atau lebih dalam satu aksi) meminta kata sandi pemilik sesi HRD dan memverifikasinya langsung ke Supabase Auth — kata sandi tidak pernah dikirim ke model, tidak disimpan, dan tidak masuk histori chat.
 - **Dokumen karyawan** — selain foto KTP/KK terkompresi, HRD bisa mengunggah **PDF, Word, Excel** (Ijazah, Sertifikat, Dokumen lain) langsung dari halaman Detail Karyawan; berkas disimpan apa adanya di Cloudflare R2 (maks. 8 MB) dan diunduh kembali lewat tautan sementara.
 - **Impor & ekspor Excel karyawan** — tombol **Impor Excel** di Data Karyawan menyediakan template `.xlsx` siap isi, membaca `.xlsx/.xls/.csv`, memvalidasi tiap baris (email unik, divisi terdaftar, tanggal, gaji) sebelum membuat akun, dan menampilkan hasil per baris termasuk kata sandi awal yang dibuatkan otomatis. Ekspor Data Karyawan (Excel/CSV) tetap memakai pop-up kolom pilihan.
 - **Tiga peran** — HRD/Admin, Supervisor, dan Karyawan, masing-masing dengan navigasi dan hak akses berbeda (ditegakkan RLS di database).
@@ -127,7 +128,7 @@ Nilai boleh disalin apa adanya dari dasbor Supabase — Vite memulihkan key yang
    16. `supabase/19-contract-scan-review.sql` — kolom status verifikasi HRD, catatan, aktor pengunggah/verifikator, RPC `submit_my_contract_scan`, dan RPC `review_contract_scan`. **Wajib** agar karyawan bisa mengunggah hasil pindaian dan HRD memverifikasinya.
 3. Akun demo dibuat langsung di `auth.users` dengan `email_confirmed_at` terisi, jadi bisa langsung masuk tanpa verifikasi email.
 
-> **Status:** `.env` dan `r2-gateway/wrangler.toml` di folder ini sudah menunjuk proyek demo `wakrttffavjmdzbewhxg` (region `ap-northeast-1`) yang berkas 01→04 sudah dijalankan di dalamnya. Fitur bukti transfer memerlukan `12-payroll-payouts.sql` dan `13-payroll-payout-audit.sql`; jalankan keduanya di SQL Editor sebelum memakai panel bukti transfer. Template PKO/PKWT + TTD coretan memerlukan `16-contract-templates-and-signatures.sql`. Menu Inventaris Karyawan memerlukan `17-employee-inventory.sql`. Unggah + verifikasi kontrak bertanda tangan basah + materai memerlukan `18-contract-signed-scan.sql` lalu `19-contract-scan-review.sql`. Ulangi langkah di atas hanya bila Anda memakai proyek Supabase lain.
+> **Status:** `.env` dan `r2-gateway/wrangler.toml` di folder ini sudah menunjuk proyek demo `ltlkfijzgcceirtgzqdf` yang berkas 01→19 sudah dijalankan di dalamnya (50 akun demo + data Januari 2026→hari ini). Fitur bukti transfer memerlukan `12-payroll-payouts.sql` dan `13-payroll-payout-audit.sql`; jalankan keduanya di SQL Editor sebelum memakai panel bukti transfer. Template PKO/PKWT + TTD coretan memerlukan `16-contract-templates-and-signatures.sql`. Menu Inventaris Karyawan memerlukan `17-employee-inventory.sql`. Unggah + verifikasi kontrak bertanda tangan basah + materai memerlukan `18-contract-signed-scan.sql` lalu `19-contract-scan-review.sql`. Ulangi langkah di atas hanya bila Anda memakai proyek Supabase lain.
 
 Berkas `04-demo-accounts.sql` adalah **hasil generate**: sumber kebenarannya `src/demo/demoAccounts.ts`, dibangkitkan dengan `npm run demo:sql`. Jangan menyuntingnya manual.
 
@@ -240,41 +241,89 @@ Catatan: impor bersifat **menambah** (bukan memperbarui). Email yang sudah terda
 
 Kata sandi **semua** akun demo: `DemoSbe2026!`
 
-| Email | Nama | Jabatan | Divisi |
-| --- | --- | --- | --- |
-| `admin@demo.sbe.local` | Fikri Ramadhan | Manajer HRD | HRD |
-| `hrd.payroll@demo.sbe.local` | Dewi Anggraini | Staf Payroll | HRD |
-| `hrd.rekrutmen@demo.sbe.local` | Rizky Pratama | Staf Rekrutmen | HRD |
-| `hrd.umum@demo.sbe.local` | Sari Wulandari | Staf Umum & GA | HRD |
-| `spv.security1@demo.sbe.local` | Bambang Sutrisno | Koordinator Security | Security |
-| `spv.security2@demo.sbe.local` | Agus Salim | Koordinator Security | Security |
-| `spv.cs1@demo.sbe.local` | Nurhayati | Koordinator Cleaning Service | Cleaning Service |
-| `spv.ops1@demo.sbe.local` | Hendra Gunawan | Koordinator Operasional | Operasional |
-| `spv.ops2@demo.sbe.local` | Yusuf Maulana | Koordinator Operasional | Operasional |
-| `spv.fin1@demo.sbe.local` | Ratna Sari Dewi | Koordinator Keuangan | Keuangan |
+### Akun HRD & Supervisor
 
-40 akun karyawan memakai pola `kry.101@demo.sbe.local` … `kry.140@demo.sbe.local` (Security 12, Cleaning Service 9, Operasional 13, Keuangan 6), ditampilkan lengkap pada tab **Karyawan** di halaman login dan pada query terakhir `supabase/04-demo-accounts.sql`.
+| Email | Nama | Peran | Divisi | Masuk | Status |
+| --- | --- | --- | --- | --- | --- |
+| `admin@demo.sbe.local` | Bagus Prakoso | Admin HRD | HRD | 2023-02-06 | Aktif |
+| `hrd.kompensasi@demo.sbe.local` | Nadia Kusuma | Admin HRD | HRD | 2023-02-17 | Aktif |
+| `hrd.personalia@demo.sbe.local` | Ratih Purnamasari | Admin HRD | HRD | 2023-02-28 | Aktif |
+| `hrd.rekrut@demo.sbe.local` | Dimas Prasetya | Admin HRD | HRD | 2023-03-11 | Aktif |
+| `hrd.payroll@demo.sbe.local` | Nabila Zahra | Admin HRD | HRD | 2026-03-02 | Aktif |
+| `spv.sec1@demo.sbe.local` | Taufik Hidayatullah | Supervisor | Security | 2023-05-05 | Aktif |
+| `spv.sec2@demo.sbe.local` | Antonius Wibowo | Supervisor | Security | 2023-05-16 | Aktif |
+| `spv.sec3@demo.sbe.local` | Dewa Anggara | Supervisor | Security | 2026-03-02 | Aktif |
+| `spv.cs1@demo.sbe.local` | Endang Sulistyowati | Supervisor | Cleaning Service | 2023-03-22 | Aktif |
+| `spv.ops1@demo.sbe.local` | Wahyu Nugraha | Supervisor | Operasional | 2023-04-13 | Aktif |
+| `spv.ops2@demo.sbe.local` | Rendi Kurnia | Supervisor | Operasional | 2023-04-24 | Aktif |
+| `spv.keu1@demo.sbe.local` | Melinda Hartono | Supervisor | Keuangan | 2023-04-02 | Aktif |
 
 `admin@demo.sbe.local` adalah administrator utama: satu-satunya akun yang boleh mengelola akun HRD lain (padanan `BOOTSTRAP_ADMIN_EMAIL` di aplikasi produksi).
 
-### Data simulasi yang ikut terisi
+### Akun karyawan
+
+40 akun lama memakai pola `usr.201@demo.sbe.local` … `usr.240@demo.sbe.local` (Security 12, Cleaning Service 9, Operasional 13, Keuangan 6). 20 akun berikut adalah karyawan yang **masuk di tengah skenario 2 tahun**; semuanya ikut tampil di kartu "Masuk cepat" (halaman login membaca `src/demo/demoAccounts.ts` + `src/demo/demoSeededAccounts.ts`, yang terakhir disalin dari database sesudah seeder jalan) sehingga totalnya 70 kartu — yang sudah keluar ditandai badge **Keluar**.
+
+| Email | Nama | Divisi | Masuk | Status |
+| --- | --- | --- | --- | --- |
+| `usr.241@demo.sbe.local` | Rizky Ramadhani | Operasional | 2025-08-04 | Aktif |
+| `usr.242@demo.sbe.local` | Salsabila Putri | Keuangan | 2025-09-01 | Aktif |
+| `usr.243@demo.sbe.local` | Andi Firmansyah | Security | 2025-10-06 | Aktif |
+| `usr.244@demo.sbe.local` | Yuni Astuti | Cleaning Service | 2025-12-01 | Resign 2026-06-15 |
+| `usr.245@demo.sbe.local` | Reza Pratama | Operasional | 2026-03-02 | Resign 2026-07-31 |
+| `spv.sec3@demo.sbe.local` | Dewa Anggara | Security | 2026-03-02 | Aktif (supervisor) |
+| `hrd.payroll@demo.sbe.local` | Nabila Zahra | HRD | 2026-03-02 | Aktif |
+| `usr.248@demo.sbe.local` | Gilang Ramadhan | Operasional | 2026-05-04 | Aktif |
+| `usr.249@demo.sbe.local` | Intan Permata | Keuangan | 2026-05-04 | Aktif |
+| `usr.250@demo.sbe.local` | Hendra Wijaya | Security | 2026-05-04 | Aktif |
+| `usr.251@demo.sbe.local` | Maya Sari | Cleaning Service | 2026-07-01 | Resign 2026-09-30 |
+| `usr.252@demo.sbe.local` | Fajar Nugroho | Operasional | 2026-07-01 | Aktif |
+| `usr.253@demo.sbe.local` | Rina Marlina | Keuangan | 2026-07-01 | Aktif |
+| `usr.254@demo.sbe.local` | Doni Setiawan | Security | 2026-07-01 | Resign 2026-11-30 |
+| `usr.255@demo.sbe.local` | Ayu Lestari | Operasional | 2026-09-01 | Aktif |
+| `usr.256@demo.sbe.local` | Bayu Saputra | Security | 2026-09-01 | Aktif |
+| `usr.257@demo.sbe.local` | Citra Dewi | Keuangan | 2026-09-01 | Aktif |
+| `usr.258@demo.sbe.local` | Eko Prasetyo | Operasional | 2026-11-02 | Aktif |
+| `usr.259@demo.sbe.local` | Lestari Ningsih | Cleaning Service | 2026-11-02 | Batal join |
+| `usr.260@demo.sbe.local` | Rangga Aditya | Operasional | 2026-12-01 | Batal join |
+
+### Skenario data 2 tahun (1 Jan 2025 – hari ini)
 
 | Data | Jumlah | Keterangan |
 | --- | --- | --- |
-| Akun auth + karyawan + profil | 50 | HRD 4 (tanpa kewajiban presensi), Supervisor 6, Karyawan 40 |
-| Jadwal | 4.278 | 3 bulan kalender terakhir s/d H+7 untuk 46 karyawan wajib presensi, Minggu libur |
-| Riwayat presensi | 3.956 | 86 hari kerja (~100 hari kalender, 3 periode gaji penuh + bulan berjalan s/d H-1); **hari ini sengaja kosong** agar bisa dicoba absen sendiri |
-| Validasi presensi | 92 | Baris H-3 ke belakang berstatus "Menunggu" agar menu validasi HRD terisi |
-| Pengajuan cuti/izin | 8 | Campuran menunggu supervisor, menunggu HRD, disetujui, dan ditolak |
-| Pengajuan lembur | 143 | 5 pengajuan menu + 1 lembur disetujui per bulan (tanggal 23) untuk 46 karyawan |
-| Tugas dari supervisor | 6 | Tersebar di semua divisi, status bervariasi |
+| Karyawan | 70 | 54 aktif, 14 resign, 2 batal join |
+| Masuk kerja | 30 (2023) + 20 (2024) + 4 (2025) + 16 (2026) | Karyawan lama sudah bekerja sebelum periode data |
+| Keluar | 5 (2025) + 11 (2026) | Exit clearance + status pencairan (Hold/Dicairkan) |
+| Jadwal | 27.921 | Senin–Sabtu, libur nasional dilewati, Security rotasi PAGI/SIANG/MALAM |
+| Riwayat presensi | 26.171 | 24 bulan penuh; 2.349 terlambat (9%), ±5% alpa, 364 tanpa clock out (1,4%) |
+| Validasi presensi | 340 "Menunggu" | Terkonsentrasi 3 minggu terakhir agar menu validasi terisi |
+| Pengajuan cuti/izin | 271 | Disetujui / ditolak / menunggu (pengajuan terbaru) |
+| Pengajuan lembur | 364 | 320 disetujui, 14 menunggu, sisanya ditolak |
+| THR | 2 periode | Maret 2025 & Maret 2026 (proporsional bila masa kerja < 12 bulan) |
+| Kontrak kerja | 70 | PKWT diperpanjang; 3 kontrak sengaja mendekati habis |
+| Dokumen KTP/KK | 133 | 126 valid; sisanya sengaja menunggu validasi/ditolak |
+
+Membangun ulang seluruh skenario ini (destruktif — mengosongkan data kepegawaian & transaksi proyek demo):
+
+```bash
+npm run demo:seed2y            # build -> buat 20 akun baru -> wipe -> insert -> pulihkan master -> verifikasi
+node scripts/seed-demo-2years.mjs build   # hanya menyusun dataset ke tmp/seed/dataset.json
+node scripts/seed-demo-2years.mjs verify  # hitung ulang isi database
+```
+
+Data master (divisi, shift, lokasi absen, template kontrak, setelan payroll/invoice, komponen gaji, acuan gaji) **tidak** dihapus. Kredensial dibaca dari `.env` proyek + akun `admin@demo.sbe.local` — tidak ada kunci rahasia di repo.
+
+Tanggal berjalan mengikuti jam saat seeder dijalankan: presensi hanya dibuat untuk shift yang **sudah dimulai**, dan shift yang belum selesai dibiarkan tanpa jam pulang. Kalau seeder dijalankan pukul 02.00 WIB, kartu "Hadir Hari Ini" memang 0 dan riwayat penuh berakhir kemarin — itu benar, bukan data hilang. Jalankan ulang `npm run demo:seed2y` untuk menyegarkan skenario ke tanggal berjalan (data lama dibangun ulang, bukan ditumpuk).
+
+> **Jangan menjalankan `supabase/04-demo-accounts.sql` atau `npm run demo:sql` setelah seeding 2 tahun.** Berkas itu membuat ulang skenario lama (50 akun, semua masuk 1 Jan 2026) dan menimpa data hasil seeder ini. `99-wipe-data.sql` tetap boleh untuk mengosongkan, tetapi setelahnya jalankan `npm run demo:seed2y` lagi. Untuk mengosongkan dan menyisakan satu akun HRD (siap data sungguhan), pakai `supabase/21-reset-keep-hrd-only.sql` — lihat `SETUP-DATABASE-BARU-16DES2026.md` §3.1.
 
 ### Memeriksa hitungan gaji
 
 1. Masuk dengan `admin@demo.sbe.local`.
-2. Buka **Panel HRD → Slip Gaji**, pilih periode **September / Oktober / November 2026**.
+2. Buka **Panel HRD → Slip Gaji**; daftar periode kini mencakup **24 bulan** (Januari 2025 – Desember 2026).
+3. Pilih **Desember 2026** (bulan berjalan) atau **Maret 2025** (bulan dengan THR).
 
-Hasil yang diharapkan: 26 / 27 / 25 hari kehadiran per karyawan (sesuai standar 6 hari kerja pada **Atur Aturan & Cut-Off**), sehingga gaji pokok + tunjangan dibayar penuh dan ada baris lembur 2 jam tiap periode. Periode **Desember 2026** masih berjalan (prorata hari yang sudah lewat), dan hari ini selalu kosong agar tombol absen bisa dicoba.
+Hasil terukur saat seeding terakhir: Desember 2026 → Rp 210.033.362 untuk 54 karyawan (bruto Rp 230.101.393 + lembur Rp 350.867 − potongan BPJS & telat Rp 20.418.898); Maret 2025 → Rp 438.167.912 termasuk THR 50 karyawan. Angka bergeser bila data diedit lewat aplikasi.
 
 ## Perintah
 
@@ -287,6 +336,7 @@ Hasil yang diharapkan: 26 / 27 / 25 hari kehadiran per karyawan (sesuai standar 
 | `npm run lint` | Typecheck aplikasi (`tsc --noEmit`; `r2-gateway/` dan Edge Function/Deno dikecualikan karena punya runtime sendiri) |
 | `npm run demo:sql` | Bangkitkan ulang `supabase/04-demo-accounts.sql` dari `src/demo/demoAccounts.ts` |
 | `npm run demo:check` | Jalankan 01→08 + 10 + 11 di PostgreSQL bersih (PGlite), parse template cron 09, lalu cek jumlah akun, integritas atasan, kata sandi bcrypt, RPC push, trigger jadwal, pengingat H-1, kill switch, metrik, klik, dan keamanan seed ulang |
+| `npm run demo:seed2y` | Bangun ulang skenario data 2 tahun (70 karyawan, presensi 2025–2026) di proyek demo — **destruktif** |
 | `npm run vapid:generate` | Buat pasangan kunci VAPID untuk Web Push |
 | `npm run push:check` | Typecheck + uji enkripsi/header Web Push tanpa mengirim ke FCM (butuh Deno via `npx`) |
 | `cd r2-gateway && npm install && npm run typecheck` | Typecheck Worker R2 (`@cloudflare/workers-types`) |

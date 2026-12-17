@@ -23,10 +23,18 @@ export const CONTRACT_COMPANY = {
   address: 'Kalibata Utara IV No.46 Kalibata, Jakarta Selatan',
 } as const;
 
-export const PKO_INTRO =
-  'Pada hari ini dibuat kesepakatan hubungan kemitraan operasional antara PT Sinar Bunga Mas (Pihak Pertama) dengan mitra di bawah ini (Pihak Kedua):';
+/** PKO mengikuti dokumen operasional: tanpa kalimat pembuka, langsung ke identitas mitra. */
+export const PKO_INTRO = '';
 
-export const PKO_SUBTITLE = 'MITRA OPERASIONAL PENJUALAN (DSE / TELEMARKETING)';
+export const PKO_SUBTITLE =
+  'PT SINAR BUNGA MAS MITRA OPERASIONAL PENJUALAN (DSE / TELEMARKETING)';
+
+/** Subjudul kop kontrak; PKO memakai nama perusahaan + unit bisnis dalam satu baris. */
+export function contractHeaderSubtitle(contractType: Employee['contractType']): string {
+  return contractType === 'PKO'
+    ? PKO_SUBTITLE
+    : `${CONTRACT_COMPANY.name} — ${CONTRACT_COMPANY.tagline}`;
+}
 
 /** Contoh lengkap pasal PKO sesuai dokumen operasional PT Sinar Bunga Mas. */
 export function buildPkoSampleClauses(): string[] {
@@ -222,9 +230,30 @@ export interface ContractIdentity {
   address: string;
   phone: string;
   position: string;
+  /** Gabungan divisi • wilayah • proyek untuk kontrak kerja biasa. */
   placement: string;
+  /** Wilayah kerja mentah; dipakai PKO agar tertulis "DSE Salatiga". */
+  workRegion: string;
+  /** Nama proyek/klien mentah; fallback penempatan PKO. */
+  projectName: string;
   division: string;
   email: string;
+}
+
+/** Baris "Posisi sebagai" pada identitas kontrak. */
+export function contractPositionLine(
+  identity: ContractIdentity,
+  contractType: Employee['contractType']
+): string {
+  if (contractType !== 'PKO') {
+    return identity.placement
+      ? `${identity.position} — ${identity.placement}`
+      : identity.position;
+  }
+  return [identity.position, identity.workRegion || identity.projectName || identity.division]
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .join(' ');
 }
 
 /** Identitas Pihak Kedua: utamakan data KTP, lalu fallback ke data kepegawaian. */
@@ -257,6 +286,8 @@ export function resolveContractIdentity(
     phone: employee.phone,
     position: employee.position,
     placement,
+    workRegion: (employee.workRegion ?? '').trim(),
+    projectName: (employee.projectName ?? '').trim(),
     division: employee.division,
     email: employee.email,
   };

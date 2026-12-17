@@ -138,7 +138,7 @@ export function AttendanceValidationPanel({
     }
     if (status === 'Valid') {
       const lanjut = window.confirm(
-        `Validasi absensi ${employeeName} sebagai Valid? Foto selfie masuk/pulang akan DIHAPUS PERMANEN dan keputusan ini tidak bisa dibatalkan.`
+        `Validasi absensi ${employeeName} sebagai Valid? Foto selfie masuk/pulang (termasuk thumbnail) akan DIHAPUS PERMANEN dari Cloudflare R2 dan keputusan ini tidak bisa dibatalkan.`
       );
       if (!lanjut) return;
     } else {
@@ -189,7 +189,7 @@ export function AttendanceValidationPanel({
                 : 'Verifikasi foto selfie dan koordinat GPS absensi masuk dan pulang karyawan'}
             </p>
             <p className="mt-1 text-[11px] font-semibold text-amber-700">
-              Foto selfie dihapus permanen dari penyimpanan setelah absensi divalidasi Valid.
+              Foto selfie (asli + thumbnail) dihapus permanen dari Cloudflare R2 setelah absensi divalidasi Valid.
             </p>
           </div>
           <div className="flex items-center gap-2">

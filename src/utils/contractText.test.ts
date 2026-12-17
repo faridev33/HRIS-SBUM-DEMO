@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildPkoSampleClauses,
+  contractPositionLine,
   parseContractClauses,
   resolveContractIdentity,
   safeContractFileName,
@@ -50,6 +51,11 @@ test('resolveContractIdentity memprioritaskan data KTP dan menyusun penempatan',
   assert.equal(identity.nik, '5304222112980001');
   assert.equal(identity.address, 'Alamat KTP');
   assert.equal(identity.placement, 'Operasional • Salatiga • Project Nexa');
+  assert.equal(contractPositionLine(identity, 'PKO'), 'DSE Salatiga');
+  assert.equal(
+    contractPositionLine(identity, 'PKWT'),
+    'DSE — Operasional • Salatiga • Project Nexa'
+  );
 });
 
 test('safeContractFileName menghasilkan nama aman untuk diunduh', () => {

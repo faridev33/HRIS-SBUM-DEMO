@@ -11,12 +11,12 @@ import type {
   ShiftSwapRequest,
 } from '../types/hris';
 import {
+  FULL_WORKBOOK_SHEET_COUNT,
   buildAttendanceExcel,
   buildEmployeesCsv,
   buildEmployeesExcel,
   buildExcelWorkbookXml,
   buildExitClearancesExcel,
-  buildFullJsonExport,
   buildInvoiceExcel,
   buildLeavesExcel,
   buildOvertimesExcel,
@@ -29,6 +29,7 @@ import {
   DEFAULT_INVOICE_SETTINGS,
   DEFAULT_PAYROLL_SETTINGS,
   calculateClientInvoice,
+  calculatePayslip,
   mergePayrollSettings,
 } from './hrisLogic';
 
@@ -326,6 +327,67 @@ test('per-table Excel builders emit single-sheet SpreadsheetML without QR/PIN fi
   assert.equal(payrollXls.includes('7770000'), false);
 });
 
+test('buildPayrollRecapExcel menghitung cuti berbayar disetujui seperti slip', () => {
+  const approvedLeave: LeaveRequest = {
+    ...sampleLeaves[0],
+    startDate: '2026-11-25',
+    endDate: '2026-11-26',
+    days: 2,
+    status: 'Disetujui',
+  };
+  const buildRecap = (leaves: LeaveRequest[]) =>
+    buildPayrollRecapExcel(
+      [sampleEmployees[1]],
+      '2026-11',
+      'November 2026',
+      sampleAttendance,
+      [],
+      [],
+      DEFAULT_PAYROLL_SETTINGS,
+      {},
+      [],
+      [],
+      leaves
+    );
+  const expected = calculatePayslip(
+    sampleEmployees[1],
+    '2026-11',
+    'November 2026',
+    sampleAttendance,
+    [],
+    [],
+    DEFAULT_PAYROLL_SETTINGS,
+    {},
+    [],
+    [approvedLeave]
+  );
+  const withoutLeave = calculatePayslip(
+    sampleEmployees[1],
+    '2026-11',
+    'November 2026',
+    sampleAttendance,
+    [],
+    [],
+    DEFAULT_PAYROLL_SETTINGS
+  );
+  assert.notEqual(expected.attendanceDays, withoutLeave.attendanceDays);
+  assert.ok(
+    buildRecap([approvedLeave]).includes(
+      `<Data ss:Type="Number">${expected.attendanceDays}</Data>`
+    ),
+    'Hari dibayar harus memuat cuti disetujui'
+  );
+  assert.ok(
+    buildRecap([approvedLeave]).includes(`<Data ss:Type="Number">${expected.netPay}</Data>`),
+    'Take Home Pay harus sama dengan slip'
+  );
+  assert.equal(
+    buildRecap([]).includes(`<Data ss:Type="Number">${expected.netPay}</Data>`),
+    false,
+    'Tanpa cuti, nominal harus berbeda'
+  );
+});
+
 test('ekspor Data Karyawan: kolom pilihan dipakai Excel & CSV, nama atasan dari daftar penuh', () => {
   const csv = buildEmployeesCsv(sampleEmployees, ['nama', 'gajiPokok', 'statusAktif']);
   assert.ok(csv.startsWith('\ufeff'), 'CSV harus memakai BOM UTF-8');
@@ -361,17 +423,19 @@ test('ekspor Data Karyawan: kolom pilihan dipakai Excel & CSV, nama atasan dari 
   assert.equal(xls.includes('>NPWP</Data>'), false, 'kolom tak dipilih tidak ikut di Excel');
 });
 
-test('every Excel export escapes XML control characters in free text', () => {
+test('every Excel export escapes XML entities and strips illegal control characters', () => {
   const tricky = {
     ...sampleLeaves[0],
-    reason: 'Izin <mendesak> & "penting"',
+    reason: 'Izin \u0001<mendesak> & "penting" 😀',
   };
   const xml = buildLeavesExcel([tricky]);
   assert.ok(xml.includes('Izin &lt;mendesak&gt; &amp; &quot;penting&quot;'));
   assert.equal(xml.includes('<mendesak>'), false);
+  assert.equal(xml.includes('\u0001'), false, 'Kontrol XML ilegal harus dibuang');
+  assert.ok(xml.includes('😀'), 'Emoji valid tidak boleh ikut terbuang');
 });
 
-test('buildExcelWorkbookXml generates valid 7-sheet SpreadsheetML workbook without QR sheet', () => {
+test('buildExcelWorkbookXml generates valid 8-sheet SpreadsheetML workbook without QR sheet', () => {
   const xml = buildExcelWorkbookXml(sampleDataset);
   assert.ok(xml.includes('<?mso-application progid="Excel.Sheet"?>'));
   for (const sheetName of [
@@ -381,28 +445,19 @@ test('buildExcelWorkbookXml generates valid 7-sheet SpreadsheetML workbook witho
     'Izin dan Cuti',
     'Lembur',
     'Tukar Shift',
+    'Jadwal',
     'Exit Clearance',
   ]) {
     assert.ok(xml.includes(`<Worksheet ss:Name="${sheetName}">`), `Missing sheet ${sheetName}`);
   }
+  assert.equal(xml.match(/<Worksheet /g)?.length, FULL_WORKBOOK_SHEET_COUNT);
   assert.equal(xml.includes('QR Pos Area'), false, 'Excel export must not contain QR sheet');
   assert.ok(xml.includes('Tunjangan (Komponen)'));
   assert.equal(xml.includes('Tunj. Makan/Transp'), false);
   assert.ok(xml.includes('Status Transfer'));
   assert.ok(xml.includes('Nominal Ditransfer'));
   assert.ok(xml.includes('FULL-1'));
-});
-
-test('buildFullJsonExport includes all totals and payroll summary without QR or PIN', () => {
-  const raw = buildFullJsonExport(sampleDataset);
-  const parsed = JSON.parse(raw);
-  assert.equal(parsed.totals.employees, sampleEmployees.length);
-  assert.equal(parsed.totals.attendance, sampleAttendance.length);
-  assert.equal('qrCheckpoints' in parsed.totals, false);
-  assert.equal(parsed.data.payrollSummary.length, sampleEmployees.length);
-  assert.equal('pin' in parsed.data.employees[0], false);
-  assert.equal(parsed.data.payrollPayouts.length, 1);
-  assert.equal(parsed.data.payrollPayouts[0].transferRef, 'FULL-1');
+  assert.ok(xml.includes('Jaga lobby depan'), 'Jadwal karyawan harus ikut ekspor lengkap');
 });
 
 test('buildInvoiceExcel emits INV IMUN, INV PAYROLL, and Saltab BPJS worksheets', () => {

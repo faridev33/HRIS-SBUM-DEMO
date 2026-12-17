@@ -20,6 +20,7 @@ import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
 import { ContractDocumentBody } from '../../shared/ContractDocumentBody';
 import { ContractSignatureBlock } from '../../shared/ContractSignatureBlock';
 import { downloadContractPdf } from '../../utils/contractPdf';
+import { contractHeaderSubtitle } from '../../utils/contractText';
 import {
   CONTRACT_SCAN_ACCEPT,
   CONTRACT_SCAN_IMAGE_MAX_BYTES,
@@ -410,13 +411,13 @@ export function AdminUserContractDetailPage({
     }
 
     const cleanNumber = form.contractNumber.trim();
-    const cleanIntro = form.introText.trim();
+    const cleanIntro = form.contractType === 'PKO' ? '' : form.introText.trim();
     const cleanClauses = form.clauses.map((c) => c.trim()).filter((c) => c.length > 0);
     if (cleanNumber.length < 3) {
       onShowToast('Nomor surat perjanjian minimal 3 karakter.');
       return;
     }
-    if (cleanIntro.length < 5) {
+    if (form.contractType !== 'PKO' && cleanIntro.length < 5) {
       onShowToast('Kalimat pembuka perjanjian minimal 5 karakter.');
       return;
     }
@@ -439,6 +440,7 @@ export function AdminUserContractDetailPage({
       if (isContractDocDirty) {
         const docRes = await saveEmployeeContractDocument(employee.uid, {
           contractNumber: cleanNumber,
+          contractType: form.contractType,
           introText: cleanIntro,
           clauses: cleanClauses,
           notes: form.notes.trim(),
@@ -905,19 +907,26 @@ export function AdminUserContractDetailPage({
               />
             </label>
 
-            <label className="block space-y-1.5">
-              <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                Kalimat Pembuka Perjanjian
-              </span>
-              <textarea
-                rows={2}
-                required
-                maxLength={600}
-                value={form.introText}
-                onChange={(e) => setForm((prev) => ({ ...prev, introText: e.target.value }))}
-                className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-800 focus:border-[#0B2453] focus:outline-none"
-              />
-            </label>
+            {form.contractType === 'PKO' ? (
+              <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
+                PKO tidak memakai kalimat pembuka; PDF langsung menampilkan identitas
+                Pihak Kedua setelah judul.
+              </p>
+            ) : (
+              <label className="block space-y-1.5">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                  Kalimat Pembuka Perjanjian
+                </span>
+                <textarea
+                  rows={2}
+                  required
+                  maxLength={600}
+                  value={form.introText}
+                  onChange={(e) => setForm((prev) => ({ ...prev, introText: e.target.value }))}
+                  className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-800 focus:border-[#0B2453] focus:outline-none"
+                />
+              </label>
+            )}
 
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
@@ -1039,7 +1048,7 @@ export function AdminUserContractDetailPage({
                 {contractTypeFullLabel(form.contractType)}
               </div>
               <div className="text-xs font-semibold text-[#9A6F0B]">
-                PT SINAR BUNGA MAS — ONE STOP BUSINESS SERVICES
+                {contractHeaderSubtitle(form.contractType)}
               </div>
             </div>
 

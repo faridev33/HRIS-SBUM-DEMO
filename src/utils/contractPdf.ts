@@ -4,6 +4,7 @@ import { contractTypeFullLabel } from './hrisLogic';
 import {
   CONTRACT_COMPANY,
   PKO_SUBTITLE,
+  contractPositionLine,
   parseContractClauses,
   resolveContractIdentity,
   safeContractFileName,
@@ -140,6 +141,60 @@ function drawMateraiBox(cursor: PdfCursor, centerX: number, top: number) {
   doc.text('10.000', centerX, top + height / 2 + 9, { align: 'center' });
 }
 
+interface IdentityTableRow {
+  label: string;
+  value: string;
+}
+
+/**
+ * Tabel identitas dua kolom seperti dokumen PKO Word: label di kiri, nilai di
+ * kanan, dengan garis tipis. Nilai panjang (alamat) dibungkus dan tinggi baris
+ * ikut menyesuaikan.
+ */
+function drawIdentityTable(cursor: PdfCursor, rows: IdentityTableRow[]) {
+  const { doc } = cursor;
+  const labelWidth = 146;
+  const padX = 7;
+  const padY = 6;
+  const fontSize = 10.5;
+  const lineHeight = 13.5;
+  const valueWidth = CONTENT_W - labelWidth - padX * 2 - 8;
+
+  setFont(cursor, 'normal', fontSize);
+  const prepared = rows.map((row) => {
+    const lines = doc.splitTextToSize(row.value.trim() || '-', valueWidth) as string[];
+    const height = Math.max(24, padY * 2 + lines.length * lineHeight);
+    return { ...row, lines, height };
+  });
+  const totalHeight = prepared.reduce((sum, row) => sum + row.height, 0);
+  ensureSpace(cursor, totalHeight);
+
+  const top = cursor.y;
+  let rowTop = top;
+  doc.setDrawColor(120);
+  doc.setLineWidth(0.6);
+  doc.rect(MARGIN, top, CONTENT_W, totalHeight);
+  doc.line(MARGIN + labelWidth, top, MARGIN + labelWidth, top + totalHeight);
+
+  prepared.forEach((row, index) => {
+    if (index > 0) doc.line(MARGIN, rowTop, MARGIN + CONTENT_W, rowTop);
+    setFont(cursor, 'bold', fontSize);
+    doc.text(row.label, MARGIN + padX, rowTop + padY + fontSize);
+    setFont(cursor, 'normal', fontSize);
+    row.lines.forEach((line, lineIndex) => {
+      doc.text(
+        `${lineIndex === 0 ? ': ' : '  '}${line}`,
+        MARGIN + labelWidth + padX,
+        rowTop + padY + fontSize + lineIndex * lineHeight
+      );
+    });
+    rowTop += row.height;
+  });
+
+  doc.setDrawColor(0);
+  cursor.y = top + totalHeight;
+}
+
 /**
  * Blok tanda tangan dua kolom: tempat materai, garis tanda tangan, dan nama
  * terang. Gambar tanda tangan elektronik (bila ada) dicetak di atas garis
@@ -256,6 +311,7 @@ export function renderContractPdf(employee: Employee, document: ContractPdfSourc
   const cursor: PdfCursor = { doc, y: MARGIN };
   const identity = resolveContractIdentity(employee);
   const type = document.contractType ?? employee.contractType;
+  const isPko = type === 'PKO';
 
   drawParagraph(cursor, contractTypeFullLabel(type), {
     style: 'bold',
@@ -263,37 +319,58 @@ export function renderContractPdf(employee: Employee, document: ContractPdfSourc
     align: 'center',
     after: 2,
   });
-  drawParagraph(cursor, CONTRACT_COMPANY.name, {
-    style: 'bold',
-    size: 12,
-    align: 'center',
-    after: 1,
-  });
-  drawParagraph(cursor, type === 'PKO' ? PKO_SUBTITLE : CONTRACT_COMPANY.tagline, {
-    size: 10,
-    align: 'center',
-    after: 18,
-  });
 
-  drawParagraph(cursor, 'IDENTITAS PARA PIHAK', { style: 'bold', size: 12, after: 8 });
-  drawParagraph(cursor, 'PIHAK PERTAMA', { style: 'bold', after: 2 });
-  drawParagraph(cursor, `Nama : ${CONTRACT_COMPANY.directorName}`, { after: 1 });
-  drawParagraph(cursor, `Jabatan : ${CONTRACT_COMPANY.directorTitle}`, { after: 1 });
-  drawParagraph(cursor, `Bertindak untuk : ${CONTRACT_COMPANY.name}`, { after: 1 });
-  drawParagraph(cursor, `Alamat : ${CONTRACT_COMPANY.address}`, { after: 10 });
+  if (isPko) {
+    // PDF referensi PKO: nama perusahaan + unit bisnis menyatu di bawah judul,
+    // lalu langsung identitas mitra tanpa blok Pihak Pertama.
+    drawParagraph(cursor, PKO_SUBTITLE, {
+      style: 'bold',
+      size: 11,
+      align: 'center',
+      after: 18,
+    });
+    drawParagraph(cursor, 'IDENTITAS PIHAK KEDUA', { style: 'bold', size: 12, after: 8 });
+    drawIdentityTable(cursor, [
+      { label: 'Nama', value: identity.name },
+      { label: 'NIK', value: identity.nik },
+      { label: 'Alamat', value: identity.address },
+      { label: 'No. HP', value: identity.phone },
+      { label: 'Posisi sebagai', value: contractPositionLine(identity, type) },
+    ]);
+    cursor.y += 18;
+  } else {
+    drawParagraph(cursor, CONTRACT_COMPANY.name, {
+      style: 'bold',
+      size: 12,
+      align: 'center',
+      after: 1,
+    });
+    drawParagraph(cursor, CONTRACT_COMPANY.tagline, {
+      size: 10,
+      align: 'center',
+      after: 18,
+    });
 
-  drawParagraph(cursor, 'PIHAK KEDUA', { style: 'bold', after: 2 });
-  drawParagraph(cursor, `Nama : ${identity.name}`, { after: 1 });
-  drawParagraph(cursor, `NIK : ${identity.nik}`, { after: 1 });
-  drawParagraph(cursor, `Alamat : ${identity.address}`, { after: 1 });
-  drawParagraph(cursor, `No. HP : ${identity.phone}`, { after: 1 });
-  drawParagraph(
-    cursor,
-    `Posisi sebagai : ${identity.position}${identity.placement ? ` — ${identity.placement}` : ''}`,
-    { after: 18 }
-  );
+    drawParagraph(cursor, 'IDENTITAS PARA PIHAK', { style: 'bold', size: 12, after: 8 });
+    drawParagraph(cursor, 'PIHAK PERTAMA', { style: 'bold', after: 2 });
+    drawParagraph(cursor, `Nama : ${CONTRACT_COMPANY.directorName}`, { after: 1 });
+    drawParagraph(cursor, `Jabatan : ${CONTRACT_COMPANY.directorTitle}`, { after: 1 });
+    drawParagraph(cursor, `Bertindak untuk : ${CONTRACT_COMPANY.name}`, { after: 1 });
+    drawParagraph(cursor, `Alamat : ${CONTRACT_COMPANY.address}`, { after: 10 });
 
-  if (document.introText.trim()) {
+    drawParagraph(cursor, 'PIHAK KEDUA', { style: 'bold', after: 2 });
+    drawParagraph(cursor, `Nama : ${identity.name}`, { after: 1 });
+    drawParagraph(cursor, `NIK : ${identity.nik}`, { after: 1 });
+    drawParagraph(cursor, `Alamat : ${identity.address}`, { after: 1 });
+    drawParagraph(cursor, `No. HP : ${identity.phone}`, { after: 1 });
+    drawParagraph(
+      cursor,
+      `Posisi sebagai : ${contractPositionLine(identity, type)}`,
+      { after: 18 }
+    );
+  }
+
+  if (!isPko && document.introText.trim()) {
     drawParagraph(cursor, document.introText.trim(), { align: 'justify', after: 12 });
   }
 

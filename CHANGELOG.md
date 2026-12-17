@@ -29,12 +29,21 @@ Alur rilis dan rollback: lihat [MANUAL-VERSI-DAN-ROLLBACK.md](MANUAL-VERSI-DAN-R
 
 ## [Belum dirilis]
 
+- feat(ai): pembuatan akun massal lewat chat (10 akun atau lebih dalam satu aksi) meminta kata sandi pemilik sesi HRD dan memverifikasinya langsung ke Supabase Auth; kata sandi tidak dikirim ke model AI, tidak disimpan, dan tidak masuk histori chat.
+- feat(ai): chat bisa **memeriksa** data karyawan dari lampiran Excel/CSV tanpa membuat akun, menandai baris siap vs perlu diperbaiki, dan mengunduh hasil validasi sebagai Excel/CSV/Markdown.
+- feat(ai): perintah "tambahkan divisi ..." dan "tambahkan jam kerja/shift untuk divisi ... pada jam ..." diusulkan sebagai kartu konfirmasi; shift baru otomatis masuk katalog dan diizinkan untuk divisinya.
+- feat(ai): audit target hari kerja (bawaan 26 hari, mengikuti Pengaturan Payroll) serta audit kesiapan slip gaji per periode; slip yang gagal dibuat (gaji pokok kosong, hasil negatif, galat hitung) muncul di Panel Notifikasi HRD.
+- fix(ai): penyusunan jadwal otomatis melewati penugasan yang bentrok dengan jadwal lama, sehingga tidak ada jadwal dobel yang saling menimpa.
+
+- feat(brand): logo SBUM resmi (wordmark putih futuristik) dipakai di login, reset kata sandi, header, layar boot, favicon, dan ikon PWA.
+
 - feat(profil): karyawan dapat mengisi sendiri NIK KTP dan Nomor Kartu Keluarga (KK) di Pengaturan → Identitas & Keluarga; wajib tepat 16 digit angka dan tersimpan ke `employee_profiles`.
 - feat(inventaris): master barang (seragam, ID card, perangkat, kunci) + barang yang dipegang karyawan; snapshot barang otomatis masuk Exit Clearance, status Kembali/Hilang/Rusak, dan finalisasi diblokir selama barang wajib masih dipegang. Butuh migrasi `supabase/17-employee-inventory.sql`.
 - feat(kontrak): HRD membuat template PKO/PKWT/PKWTT dan menyebarkannya ke banyak karyawan; karyawan menekan tombol "Saya Sudah Membaca dan Setuju" lalu menandatangani dengan coretan; HRD memantau status persetujuan, melihat gambar TTD, dan dapat meresetnya. Butuh migrasi `supabase/16-contract-templates-and-signatures.sql`.
 - feat(kontrak): kontrak PKO/PKWT/PKWTT diunduh sebagai **PDF** (bukan Word) lengkap dengan pasal bernomor, identitas, gambar TTD elektronik, serta tempat **materai Rp10.000 dan tanda tangan basah** untuk kedua pihak; HRD dapat mengunggah hasil pindaian kontrak yang sudah ditandatangani basah & bermaterai (PDF/JPG/PNG) ke Cloudflare R2 langsung dari editor kontrak. Butuh migrasi `supabase/18-contract-signed-scan.sql`.
 - feat(kontrak): karyawan dapat mengunggah sendiri hasil pindaian PKO/PKWT/PKWTT dari tab **Dokumen → PKO/PKWT** (PDF/JPG/PNG, maks. 8 MB) ke Cloudflare R2 folder `contracts/<uid>/`; HRD memverifikasi lewat tab **Validasi Dokumen** dengan status **Valid/Ditolak + catatan**, dan statusnya tampil kembali di halaman karyawan. Butuh migrasi `supabase/19-contract-scan-review.sql` dan deploy ulang Worker R2 (`contracts` folder).
 - feat(kontrak): template PKO menyediakan contoh 18 pasal bernomor (termasuk 4A/14A/14B) yang bisa dimuat HRD; identitas Pihak Kedua (nama KTP, NIK, alamat, no. HP, posisi dan penempatan) terisi otomatis per karyawan; pratinjau menampilkan judul pasal + poin bernomor.
+- feat(kontrak): template PKO kini mengikuti dokumen operasional — tanpa kalimat pembuka, kop “PT Sinar Bunga Mas Mitra Operasional Penjualan (DSE/Telemarketing)”, tabel identitas Pihak Kedua saja (Pihak Pertama tetap tampil di kop dan kolom TTD), serta tombol **Template PKO** sekali klik di Panel HRD.
 
 ## [1.0.0] - 2026-12-13
 
