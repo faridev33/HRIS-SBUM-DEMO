@@ -9,6 +9,18 @@ Nomor versi di sini **harus sama** dengan `APP_VERSION` di `src/utils/appVersion
 
 Alur rilis dan rollback: lihat [MANUAL-VERSI-DAN-ROLLBACK.md](MANUAL-VERSI-DAN-ROLLBACK.md).
 
+## [1.0.6] - 2026-12-17
+
+- feat(login): kartu "Masuk cepat" dibaca dari database lewat RPC `public.login_directory()` (`supabase/22-login-directory.sql`), sehingga jumlah kartu = jumlah akun di tabel `employees` — project yang hanya berisi 1 akun HRD menampilkan tepat 1 kartu, bukan 70 akun demo bawaan. Kolom yang dibuka hanya nama, email, peran, jabatan, divisi, dan status aktif; NIK, gaji, dan data pribadi lain tidak ikut.
+- feat(login): formulir email + kata sandi selalu tampil di bawah kartu (sebelumnya tidak ada, sehingga akun di luar daftar demo tidak bisa masuk dari UI). Kartu akun non-demo mengisi email lalu meminta kata sandi; kartu `@demo.sbe.local` tetap sekali klik.
+- feat(login): daftar kosong menampilkan arahan membuat akun HRD pertama (`20-bootstrap-admin.sql`), kegagalan baca RPC menyembunyikan kartu akun dan hanya menampilkan peringatan + formulir (daftar demo dibuka manual lewat tautan "Tampilkan daftar akun demo"), serta tombol ↻ memuat ulang daftar dari database.
+- fix(login): halaman login tidak lagi menampilkan akun demo (termasuk badge "Keluar") seolah-olah data database ketika RPC `login_directory` belum dipasang/gagal dibaca; kartu hanya berasal dari database atau dari daftar demo yang dibuka sendiri oleh pengguna.
+- feat(infra): `npm run setup:sql` membangkitkan `sql-setup-project-baru.sql` dari `supabase/*.sql`; berkas gabungan itu kini memuat `22-login-directory.sql`.
+- feat(login): ringkasan di atas daftar kartu ("N dari M akun belum punya akun login") dan pesan klik kartu kini menyebut berkas akun yang perlu ditempel (`tmp/seed/akun-sc50.sql`, sandi `DemoSbe2026!`).
+- fix(login): kartu yang barisnya ada di `employees` tetapi belum punya akun `auth.users` (mis. data `demo:seed50` sebelum berkas akun SQL-nya ditempel) kini berlabel **Belum ada akun login** dan tidak mencoba masuk — sebelumnya satu klik selalu berakhir "Email atau kata sandi salah". Butuh `supabase/22-login-directory.sql` versi terbaru (kolom `has_login`).
+- fix(login): pesan galat daftar akun menyebut langkah perbaikannya — galat `PGRST202` / "schema cache" diarahkan ke `supabase/22-login-directory.sql` lalu `notify pgrst, 'reload schema';`, sedangkan galat jaringan diarahkan ke `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY`.
+- test(sql): `npm run demo:check` menjalankan `22-login-directory.sql` dan memeriksa jumlah kartu = jumlah karyawan, tujuh kolom yang dibuka, penanda `has_login`, SECURITY DEFINER, serta hak EXECUTE untuk anon.
+
 ## [1.0.5] - 2026-12-17
 
 - feat(ai): pembuatan akun massal lewat chat (10 akun atau lebih dalam satu aksi) meminta kata sandi pemilik sesi HRD dan memverifikasinya langsung ke Supabase Auth; kata sandi tidak dikirim ke model AI, tidak disimpan, dan tidak masuk histori chat.

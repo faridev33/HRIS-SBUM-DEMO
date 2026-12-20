@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "1.0.5",
+  "version": "1.0.6",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -15,11 +15,13 @@
     "demo:check": "node scripts/verify-demo-sql.mjs",
     "skema:cek": "node scripts/check-schema.mjs",
     "demo:seed2y": "node scripts/seed-demo-2years.mjs all",
+    "demo:seed50": "node scripts/seed-security-cleaning-50.mjs all",
     "push:check": "npx -y deno@2 check supabase/functions/_shared/webpush.ts supabase/functions/send-push/index.ts scripts/verify-send-push.ts && npx -y deno@2 run --allow-env --allow-import scripts/verify-send-push.ts",
     "vapid:generate": "node scripts/generate-vapid-keys.mjs",
     "versi": "node scripts/rilis.mjs status",
     "rilis": "node scripts/rilis.mjs rilis",
-    "rollback": "node scripts/rilis.mjs rollback"
+    "rollback": "node scripts/rilis.mjs rollback",
+    "setup:sql": "node scripts/make-setup-sql.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.2",
