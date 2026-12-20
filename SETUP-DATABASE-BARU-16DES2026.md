@@ -108,8 +108,14 @@ Jalankan `supabase/20-bootstrap-admin.sql` di SQL Editor (ganti `v_email` dan `v
 Hasil terukur di PostgreSQL 18: 1 akun auth + 1 identitas + 1 baris `employees` + 1 `admin_grants`,
 `public.is_admin()` = **true**, `public.is_active_employee()` = **true**, dan aman dijalankan dua kali
 (kedua kalinya hanya `NOTICE: Akun … sudah ada — dilewati`).
-Catatan: akun dengan email selain `admin@demo.sbe.local` tidak muncul di kartu "Masuk cepat" —
-ketik email & sandi di formulir login biasa.
+Catatan: kartu "Masuk cepat" kini dibaca dari database (`supabase/22-login-directory.sql`), jadi
+akun HRD ini muncul sebagai satu-satunya kartu. Kalau berkas itu belum dijalankan, tidak ada kartu
+yang ditampilkan — ketik email & sandi di formulir login biasa yang ada di bawah kartu.
+
+Kartu berlabel **Belum ada akun login** berarti barisnya ada di `employees` tetapi email itu belum
+terdaftar di `Authentication → Users`; login pasti ditolak dengan "Email atau kata sandi salah".
+Perbaiki dengan membuat akun loginnya (SQL Editor: `20-bootstrap-admin.sql`, atau berkas akun dari
+seeder — `tmp/seed/akun-sc50.sql` untuk `npm run demo:seed50`).
 
 **A. Pakai akun demo (paling cepat kalau ingin 50-70 akun + data setahun)**
 Jalankan `supabase/04-demo-accounts.sql` di SQL Editor. Hasilnya 50-70 akun `@demo.sbe.local` dengan kata sandi `DemoSbe2026!`, termasuk HRD `admin@demo.sbe.local`.
@@ -142,7 +148,7 @@ ON CONFLICT (uid) DO NOTHING;
 1. Buka berkas itu, ganti satu nilai: `v_keep_email text := 'admin@demo.sbe.local';` dengan email HRD yang ingin dipertahankan. Akun itu **harus sudah ada** di Authentication → Users dan punya baris `employees` (kalau belum, jalankan `20-bootstrap-admin.sql` dulu).
 2. Supabase Dashboard → SQL Editor → tempel seluruh isi berkas → **Run** (satu transaksi; kalau ada error, tidak ada yang terhapus).
 3. Baca NOTICE di tab hasil: semua tabel data = 0, `employees` = 1, `auth.users` = 1, master tetap (`divisions` 5, `shift_templates` 5, `attendance_locations` 1, `payroll_settings` 1, `invoice_settings` 1).
-4. Login dengan akun HRD tersebut. `npm run skema:cek` tetap menunjukkan **34/34** karena struktur tidak disentuh.
+4. Login dengan akun HRD tersebut. Halaman login menampilkan **satu** kartu akun (kartu dibaca dari `public.login_directory()`, jadi jumlahnya mengikuti isi tabel `employees`). `npm run skema:cek` tetap menunjukkan **34/34** karena struktur tidak disentuh.
 
 Yang **tidak** dihapus: struktur tabel, RLS policy, fungsi, trigger, dan config (`divisions`, `shift_templates`, `division_shift_rules`, `attendance_locations`, `payroll_settings`, `invoice_settings`, `contract_templates`, `push_settings`). Baris HRD dinetralkan: `photo_url` kosong, `base_salary` 0, kontrak belum ditandatangani, data KTP/rekening/emergency contact dikosongkan.
 

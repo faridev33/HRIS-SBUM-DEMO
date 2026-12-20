@@ -63,6 +63,7 @@ for (const file of [
   '11-push-hardening.sql',
   '12-payroll-payouts.sql',
   '13-payroll-payout-audit.sql',
+  '22-login-directory.sql',
 ]) {
   await db.exec(read(file));
   console.log(`OK   dijalankan: supabase/${file}`);
@@ -102,6 +103,85 @@ check('dokumen KTP & KK demo', counters.dokumen, 100);
 check('komponen gaji demo (10 master + 50x2 tunjangan karyawan)', counters.komponen_gaji, 110);
 check('template acuan gaji demo', counters.template_acuan, 7);
 check('penghasilan periodik demo (THR 49 + 3 bonus/insentif) = 52', counters.penghasilan_periodik, 52);
+
+// 22-login-directory.sql: kartu "Masuk cepat" di halaman login harus berisi
+// PERSIS akun yang ada di employees, dan hanya membuka 6 kolom minimum.
+const directory = await db.query(`
+  SELECT
+    (SELECT count(*) FROM public.login_directory())::int AS baris,
+    (SELECT count(*) FROM public.login_directory() d
+       JOIN public.employees e ON e.email = d.email)::int AS cocok_karyawan,
+    (SELECT array_to_string(proargnames, ',') FROM pg_proc WHERE proname = 'login_directory') AS kolom,
+    (SELECT prosecdef FROM pg_proc WHERE proname = 'login_directory') AS definer,
+    (SELECT has_function_privilege('anon', 'public.login_directory()', 'EXECUTE')) AS boleh_anon,
+    (SELECT count(*) FROM public.login_directory() WHERE email LIKE '%@demo.sbe.local')::int AS akun_demo
+`);
+check('direktori login: 1 kartu per akun employees', directory.rows[0].baris, counters.karyawan);
+check('direktori login: email cocok dengan employees', directory.rows[0].cocok_karyawan, counters.karyawan);
+check('direktori login: hanya 7 kolom dibuka (tanpa NIK/gaji/alamat)',
+  directory.rows[0].kolom, 'email,name,role,position,division,is_active,has_login');
+check('direktori login: SECURITY DEFINER', directory.rows[0].definer, true);
+check('direktori login: anon boleh memanggil', directory.rows[0].boleh_anon, true);
+check('direktori login: memuat seluruh akun demo', directory.rows[0].akun_demo, counters.akun_auth);
+
+const directoryAdmin = await db.query(`
+  SELECT role, position, division, is_active, has_login
+  FROM public.login_directory() WHERE email = 'admin@demo.sbe.local'
+`);
+check('direktori login: admin@demo.sbe.local peran hrd', directoryAdmin.rows[0]?.role, 'hrd');
+check('direktori login: admin@demo.sbe.local divisi HRD', directoryAdmin.rows[0]?.division, 'HRD');
+check('direktori login: admin@demo.sbe.local aktif', directoryAdmin.rows[0]?.is_active, true);
+check('direktori login: admin@demo.sbe.local punya akun login', directoryAdmin.rows[0]?.has_login, true);
+
+// Karyawan tanpa baris auth.users harus ditandai has_login = false, supaya kartu
+// "Masuk cepat"-nya tidak dicoba dan gagal dengan "Email atau kata sandi salah".
+await db.exec(`
+  INSERT INTO public.employees
+    (uid, nik, name, email, position, division_id, role, shift_code, join_date, contract_type, contract_end)
+  VALUES
+    ('u-tanpa-login', 'KRY20261200002', 'Tanpa Akun Login', 'cs.99@perusahaan.co.id', 'Petugas',
+     'div-cs', 'employee', 'REGULER', '2026-12-01', 'PKWT', '2027-12-01');
+`);
+const tanpaLogin = await db.query(`
+  SELECT has_login FROM public.login_directory() WHERE email = 'cs.99@perusahaan.co.id'
+`);
+check('direktori login: baris tanpa akun login ditandai has_login = false', tanpaLogin.rows[0]?.has_login, false);
+const masihLogin = await db.query(`
+  SELECT has_login FROM public.login_directory() WHERE email = 'admin@demo.sbe.local'
+`);
+check('direktori login: akun dengan baris auth tetap has_login = true', masihLogin.rows[0]?.has_login, true);
+// Fixture dibersihkan lagi: pemeriksaan integritas di bawah menghitung seluruh
+// karyawan (atasan satu divisi), jadi baris uji ini tidak boleh tertinggal.
+await db.exec(`DELETE FROM public.employees WHERE uid = 'u-tanpa-login'`);
+
+// Berkas 22 harus bisa dijalankan ulang di atas versi lama (6 kolom, tanpa
+// has_login): menambah kolom RETURNS TABLE mengubah tipe balikan, jadi tanpa
+// DROP di berkas itu PostgreSQL menolak dengan 42P13.
+await db.exec(`
+  DROP FUNCTION IF EXISTS public.login_directory();
+  CREATE FUNCTION public.login_directory()
+  RETURNS TABLE (
+    email text, name text, role text, "position" text, division text, is_active boolean
+  )
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public
+  AS $$
+    SELECT e.email::text, e.name::text, e.role::text, e.position::text,
+           COALESCE(d.name, '')::text, e.is_active
+    FROM public.employees e
+    LEFT JOIN public.divisions d ON d.id = e.division_id
+  $$;
+`);
+await db.exec(read('22-login-directory.sql'));
+const directoryUlang = await db.query(`
+  SELECT
+    (SELECT array_to_string(proargnames, ',') FROM pg_proc WHERE proname = 'login_directory') AS kolom,
+    (SELECT has_function_privilege('anon', 'public.login_directory()', 'EXECUTE')) AS boleh_anon,
+    (SELECT count(*) FROM public.login_directory())::int AS baris
+`);
+check('direktori login: berkas 22 aman dijalankan ulang (drop + create)', directoryUlang.rows[0].kolom,
+  'email,name,role,position,division,is_active,has_login');
+check('direktori login: hak anon tetap ada setelah dijalankan ulang', directoryUlang.rows[0].boleh_anon, true);
+check('direktori login: jumlah kartu tetap setelah dijalankan ulang', directoryUlang.rows[0].baris, counters.karyawan);
 
 const pushTable = await db.query(`
   SELECT
@@ -807,6 +887,29 @@ check('seed ulang: dokumen tidak berlipat', rerun.rows[0].dokumen, counters.doku
 check('seed ulang: komponen gaji tidak berlipat', rerun.rows[0].komponen_gaji, counters.komponen_gaji);
 check('seed ulang: template acuan tidak berlipat', rerun.rows[0].template_acuan, counters.template_acuan);
 check('seed ulang: penghasilan periodik tidak berlipat', rerun.rows[0].penghasilan_periodik, counters.penghasilan_periodik);
+
+// Prinsip kartu login: jumlahnya = jumlah akun di database. Diuji pada dua kasus
+// ekstrem yang dipakai di lapangan — database tanpa akun (0 kartu) dan database
+// berisi tepat satu akun HRD seperti `20-bootstrap-admin.sql` (1 kartu).
+await db.exec(`TRUNCATE public.employees CASCADE`);
+const directoryKosong = await db.query(`SELECT count(*)::int AS jumlah FROM public.login_directory()`);
+check('direktori login: database tanpa akun = 0 kartu', directoryKosong.rows[0].jumlah, 0);
+
+await db.exec(`
+  INSERT INTO public.employees
+    (uid, nik, name, email, position, division_id, role, shift_code, join_date, contract_type, contract_end)
+  VALUES
+    ('u-hrd-tunggal', 'HRD20261200001', 'Admin HRD', 'admin@perusahaan.co.id', 'Admin HRD',
+     'div-hrd', 'hrd', 'REGULER', '2026-12-01', 'PKWT', '2027-12-01');
+`);
+const directoryTunggal = await db.query(`
+  SELECT count(*)::int AS jumlah, min(email) AS email, min(role) AS role, min(division) AS divisi
+  FROM public.login_directory()
+`);
+check('direktori login: satu akun di database = 1 kartu', directoryTunggal.rows[0].jumlah, 1);
+check('direktori login: kartu tunggal memuat email akun', directoryTunggal.rows[0].email, 'admin@perusahaan.co.id');
+check('direktori login: kartu tunggal memuat peran akun', directoryTunggal.rows[0].role, 'hrd');
+check('direktori login: kartu tunggal memuat nama divisi', directoryTunggal.rows[0].divisi, 'HRD');
 
 await db.close();
 

@@ -36,7 +36,7 @@ Aplikasi ini menyatukan seluruh alur tersebut dalam satu antarmuka web: karyawan
 - **Jadwal & shift** — template shift, jadwal per divisi, kalender jadwal, jam operasional divisi, dan izin tukar shift.
 - **Pengajuan** — izin/cuti dan lembur dengan persetujuan berjenjang (supervisor → HRD), beserta riwayat statusnya.
 - **Data & dokumen karyawan** — profil, unggahan KTP/KK, validasi dokumen, kontrak kerja (PKWT/PKO/PKWTT), panduan keluar/nonaktif, dan invoice klien.
-- **Template PKO/PKWT + TTD coretan** — HRD membuat template perjanjian (termasuk tombol **Muat Contoh PKO** berisi 18 pasal lengkap), memilih karyawan penerima, dan menyebarkannya sekaligus. Identitas Pihak Kedua (nama KTP, NIK, alamat, no. HP, posisi/penempatan) otomatis diambil dari profil masing-masing karyawan. Karyawan membaca dokumen, menekan **Saya Sudah Membaca dan Setuju**, lalu menandatangani dengan coretan (mouse/stylus/jari); dokumen dapat diunduh sebagai **PDF** berisi pasal bernomor, identitas, gambar tanda tangan, serta **tempat materai Rp10.000 dan tanda tangan basah** untuk kedua pihak. Setelah dicetak, ditandatangani basah, dan diberi materai, **karyawan mengunggah sendiri hasil pindaiannya (PDF/JPG/PNG) dari tab Dokumen → PKO/PKWT**; berkas disimpan di Cloudflare R2 folder `contracts/<uid>/` dan masuk antrean verifikasi HRD. HRD membuka berkas, lalu menandai **Valid** atau **Ditolak + catatan** di tab **Validasi Dokumen**. Status dan catatan tampil di halaman karyawan; unggah ulang mereset status ke **Menunggu**. HRD juga tetap bisa mengunggah hasil pindaian dari editor PKO/PKWT (langsung **Valid**), memantau siapa yang sudah membaca & setuju, melihat gambar tanda tangan, dan mereset TTD (termasuk hasil pindaian) bila isi kontrak berubah; kontrak yang sudah TTD dilewati saat distribusi kecuali HRD memilih untuk menimpanya.
+- **Template PKO/PKWT + unggah dokumen** — HRD membuat template perjanjian (termasuk tombol **Muat Contoh PKO** berisi 18 pasal lengkap), memilih karyawan penerima, dan menyebarkannya sekaligus. Identitas Pihak Kedua (nama KTP, NIK, alamat, no. HP, posisi/penempatan) otomatis diambil dari profil masing-masing karyawan. Tidak ada tanda tangan digital di aplikasi: dokumen dapat diunduh sebagai **PDF** berisi pasal bernomor, identitas, **tanda tangan Direktur Farendra untuk Pihak Pertama tanpa materai**, serta **tempat materai Rp10.000 dan garis tanda tangan basah** untuk Pihak Kedua. Setelah dicetak, ditandatangani basah oleh Pihak Kedua, dan diberi materai, **karyawan atau staf HRD mengunggah hasil pindaiannya (PDF/JPG/PNG) dari tab Dokumen → PKO/PKWT atau editor kontrak**; berkas disimpan di Cloudflare R2 folder `contracts/<uid>/`. Unggahan karyawan masuk antrean verifikasi HRD: HRD membuka berkas, lalu menandai **Valid** atau **Ditolak + catatan** di tab **Validasi Dokumen**. Status dan catatan tampil di halaman karyawan; unggah ulang mereset status ke **Menunggu**. Unggahan dari editor PKO/PKWT langsung **Valid**. Mengubah isi kontrak otomatis menghapus hasil pindaian lama; kontrak yang dokumennya sudah diunggah dilewati saat distribusi kecuali HRD memilih untuk menimpanya.
 - **Inventaris karyawan** — master barang yang bisa ditambah HRD (seragam, ID card, perangkat, kunci, dll), pencatatan barang yang dipegang tiap karyawan (jumlah, tanggal serah, kondisi), serta status pengembalian. Barang yang masih dipegang otomatis dibawa ke Exit Clearance; HRD menandai **Kembali / Hilang / Rusak** dan finalisasi diblokir selama masih ada barang wajib kembali.
 - **Payroll & pajak** — slip gaji per periode (bulan kalender atau cut-off), penghasilan periodik (THR/bonus), potongan BPJS & PPh 21, Kertas Kerja PPh 21 dengan rekap bulanan (Januari–Desember, input tahun) dan total setahun penuh (biaya jabatan, PTKP/PKP, PPh Pasal 21 Desember), serta ekspor Excel/CSV per bulan atau setahun dengan cek-list kolom (termasuk Nama/Nomor REG, NPWP, data BPJS, dan rekap PPh 21) dan lembar rekap PTKP/TER.
 - **Bukti transfer gaji** — HRD menandai gaji periode yang sudah masuk rekening (nominal, tanggal, referensi bank, dan screenshot bukti opsional); karyawan melihat status **Sudah/Belum ditransfer** beserta tanggal, rekening tujuan, referensi, dan bukti gambar langsung di slip. Nominal & rekening disnapshot saat transfer agar bukti tidak berubah bila absensi dikoreksi. Setiap pencatatan, perubahan, dan pembatalan tercatat di riwayat audit (aktor + waktu).
@@ -126,6 +126,7 @@ Nilai boleh disalin apa adanya dari dasbor Supabase — Vite memulihkan key yang
    14. `supabase/17-employee-inventory.sql` — tabel `inventory_items` + `employee_inventory`, kolom `asset_checklist` pada pengajuan Exit Clearance, RLS, trigger, dan realtime. **Wajib** sebelum memakai menu HRD → Inventaris Karyawan.
    15. `supabase/18-contract-signed-scan.sql` — kolom `signed_scan_url` + `signed_scan_uploaded_at` pada `employee_contracts` untuk hasil pindaian kontrak bertanda tangan basah & bermaterai. **Wajib** sebelum mengunggah hasil pindaian kontrak.
    16. `supabase/19-contract-scan-review.sql` — kolom status verifikasi HRD, catatan, aktor pengunggah/verifikator, RPC `submit_my_contract_scan`, dan RPC `review_contract_scan`. **Wajib** agar karyawan bisa mengunggah hasil pindaian dan HRD memverifikasinya.
+   17. `supabase/22-login-directory.sql` — fungsi `public.login_directory()` (SECURITY DEFINER, anon boleh memanggil, hanya tujuh kolom: nama, email, peran, jabatan, divisi, status aktif, `has_login`) yang membuat kartu login mengikuti isi tabel `employees` dan menandai baris yang belum punya akun `auth.users` dengan badge **Belum ada akun login**. **Wajib** supaya project yang hanya berisi 1 akun tidak menampilkan 70 kartu demo yang tidak ada. Tanpa berkas ini **tidak ada kartu akun yang ditampilkan** (hanya peringatan + formulir email/kata sandi); daftar demo bisa dibuka manual lewat tautan "Tampilkan daftar akun demo". Sudah ikut di `sql-setup-project-baru.sql`.
 3. Akun demo dibuat langsung di `auth.users` dengan `email_confirmed_at` terisi, jadi bisa langsung masuk tanpa verifikasi email.
 
 > **Status:** `.env` dan `r2-gateway/wrangler.toml` di folder ini sudah menunjuk proyek demo `ltlkfijzgcceirtgzqdf` yang berkas 01→19 sudah dijalankan di dalamnya (50 akun demo + data Januari 2026→hari ini). Fitur bukti transfer memerlukan `12-payroll-payouts.sql` dan `13-payroll-payout-audit.sql`; jalankan keduanya di SQL Editor sebelum memakai panel bukti transfer. Template PKO/PKWT + TTD coretan memerlukan `16-contract-templates-and-signatures.sql`. Menu Inventaris Karyawan memerlukan `17-employee-inventory.sql`. Unggah + verifikasi kontrak bertanda tangan basah + materai memerlukan `18-contract-signed-scan.sql` lalu `19-contract-scan-review.sql`. Ulangi langkah di atas hanya bila Anda memakai proyek Supabase lain.
@@ -190,7 +191,7 @@ Verifikasi tanpa mengirim push sungguhan: `npm run push:check`.
 npm run dev
 ```
 
-Buka **http://localhost:5173** — halaman login menampilkan tiga tab akun demo; klik salah satu nama untuk masuk. Formulir email + kata sandi tetap tersedia di bawahnya untuk login manual.
+Buka **http://localhost:5173**. Halaman login membaca daftar akun dari database lewat `public.login_directory()`, jadi kartu "Masuk cepat" sama dengan isi tabel `employees`: **1 akun di database = 1 kartu**, 50 akun = 50 kartu, 0 akun = tidak ada kartu. Kartu `@demo.sbe.local` masuk sekali klik (kata sandi demo terisi sendiri); akun lain mengisi email lalu meminta kata sandi. Formulir email + kata sandi selalu tersedia di bawah kartu, dan tombol ↻ memuat ulang daftar dari database. Kalau fungsinya belum dipasang, tidak ada kartu akun yang ditampilkan — hanya peringatan berisi berkas SQL yang perlu dijalankan plus formulir email + kata sandi, karena menampilkan daftar demo sebagai pengganti database pernah membuat halaman login memperlihatkan karyawan yang tidak ada di database (termasuk badge "Keluar"). Butuh akun demo? Buka tautan "Tampilkan daftar akun demo (bukan dari database)".
 
 ### 8. Asisten AI (opsional — chatbot + histori RAG)
 
@@ -262,7 +263,7 @@ Kata sandi **semua** akun demo: `DemoSbe2026!`
 
 ### Akun karyawan
 
-40 akun lama memakai pola `usr.201@demo.sbe.local` … `usr.240@demo.sbe.local` (Security 12, Cleaning Service 9, Operasional 13, Keuangan 6). 20 akun berikut adalah karyawan yang **masuk di tengah skenario 2 tahun**; semuanya ikut tampil di kartu "Masuk cepat" (halaman login membaca `src/demo/demoAccounts.ts` + `src/demo/demoSeededAccounts.ts`, yang terakhir disalin dari database sesudah seeder jalan) sehingga totalnya 70 kartu — yang sudah keluar ditandai badge **Keluar**.
+40 akun lama memakai pola `usr.201@demo.sbe.local` … `usr.240@demo.sbe.local` (Security 12, Cleaning Service 9, Operasional 13, Keuangan 6). 20 akun berikut adalah karyawan yang **masuk di tengah skenario 2 tahun**; semuanya ikut tampil di kartu "Masuk cepat" (halaman login membaca `src/demo/demoAccounts.ts` + `src/demo/demoSeededAccounts.ts`, yang terakhir disalin dari database sesudah seeder jalan) sehingga totalnya 70 kartu — yang sudah keluar ditandai badge **Keluar**. Mulai 1.0.6 kartu ini dibaca dari database (`public.login_directory()`); dua berkas TypeScript itu hanya cadangan bila fungsinya belum dipasang.
 
 | Email | Nama | Divisi | Masuk | Status |
 | --- | --- | --- | --- | --- |
@@ -317,6 +318,26 @@ Tanggal berjalan mengikuti jam saat seeder dijalankan: presensi hanya dibuat unt
 
 > **Jangan menjalankan `supabase/04-demo-accounts.sql` atau `npm run demo:sql` setelah seeding 2 tahun.** Berkas itu membuat ulang skenario lama (50 akun, semua masuk 1 Jan 2026) dan menimpa data hasil seeder ini. `99-wipe-data.sql` tetap boleh untuk mengosongkan, tetapi setelahnya jalankan `npm run demo:seed2y` lagi. Untuk mengosongkan dan menyisakan satu akun HRD (siap data sungguhan), pakai `supabase/21-reset-keep-hrd-only.sql` — lihat `SETUP-DATABASE-BARU-16DES2026.md` §3.1.
 
+### Skenario 50 orang: Security 24 jam & Cleaning Service (pagi/sore)
+
+Pengisi data alternatif bila yang diinginkan hanya dua divisi lapangan — 25 Security + 25 Cleaning Service, jadwal & presensi 2 tahun (1 Januari 2025 → hari ini):
+
+| Isi | Nilai |
+| --- | --- |
+| Karyawan | 50 (1 koordinator + 24 anggota di tiap divisi) |
+| Security | shift `SECURITY24` (07:00–07:00), pola 24 jam kerja / 24 jam libur, tetap jaga Sabtu–Minggu & libur nasional |
+| Cleaning Service | Senin–Sabtu; nomor ganjil `PAGI` (06:00–14:00), genap `SIANG` (14:00–22:00) |
+| Gaji pokok | Security Rp 5.000.000 · Cleaning Service Rp 4.000.000 (target hari kerja 13 / 22) |
+| Jadwal · presensi | ±24.000 jadwal · ±23.300 presensi (±3% alpa, ±12% terlambat, ±1,5% tanpa clock out) |
+
+```bash
+npm run demo:seed50                                   # build -> master -> wipe -> insert -> verify (+ SQL akun)
+node scripts/seed-security-cleaning-50.mjs verify     # hitung ulang isi database
+node scripts/seed-security-cleaning-50.mjs akun-sql   # tulis tmp/seed/akun-sc50.sql (50 akun login)
+```
+
+Seeder ini menampilkan kembali shift `PAGI`/`SIANG`, mengisi `division_shift_rules` div-cs (PAGI 06:00–14:00 sebagai default + SIANG 14:00–22:00, toleransi telat 15 menit) dan div-sec (`SECURITY24`), lalu membangun ulang **hanya** data 50 karyawan tersebut — baris HRD dan data master lain tidak disentuh. Akun login 50 orang dibuat dengan menempelkan `tmp/seed/akun-sc50.sql` di Supabase SQL Editor (kata sandi `DemoSbe2026!`); tanpa langkah itu data tetap terlihat dari akun HRD.
+
 ### Memeriksa hitungan gaji
 
 1. Masuk dengan `admin@demo.sbe.local`.
@@ -337,6 +358,8 @@ Hasil terukur saat seeding terakhir: Desember 2026 → Rp 210.033.362 untuk 54 k
 | `npm run demo:sql` | Bangkitkan ulang `supabase/04-demo-accounts.sql` dari `src/demo/demoAccounts.ts` |
 | `npm run demo:check` | Jalankan 01→08 + 10 + 11 di PostgreSQL bersih (PGlite), parse template cron 09, lalu cek jumlah akun, integritas atasan, kata sandi bcrypt, RPC push, trigger jadwal, pengingat H-1, kill switch, metrik, klik, dan keamanan seed ulang |
 | `npm run demo:seed2y` | Bangun ulang skenario data 2 tahun (70 karyawan, presensi 2025–2026) di proyek demo — **destruktif** |
+| `npm run setup:sql` | Bangkitkan ulang `sql-setup-project-baru.sql` dari `supabase/*.sql` (jalankan setiap kali ada migrasi baru) |
+| `npm run demo:seed50` | Bangun ulang skenario 50 orang Security 24 jam + Cleaning Service (presensi & jadwal 2025–2026) — menghapus & mengisi ulang data 50 karyawan itu saja |
 | `npm run vapid:generate` | Buat pasangan kunci VAPID untuk Web Push |
 | `npm run push:check` | Typecheck + uji enkripsi/header Web Push tanpa mengirim ke FCM (butuh Deno via `npx`) |
 | `cd r2-gateway && npm install && npm run typecheck` | Typecheck Worker R2 (`@cloudflare/workers-types`) |
@@ -350,7 +373,7 @@ npm test
 npm run build
 ```
 
-Empat perintah itu (typecheck, validasi SQL demo, uji unit, build produksi) adalah pemeriksaan standar sebelum perubahan di-commit. Jika menyentuh Web Push/Edge Function, jalankan juga `npm run push:check`. Mengubah daftar akun: sunting `src/demo/demoAccounts.ts`, jalankan `npm run demo:sql`, lalu jalankan ulang `supabase/04-demo-accounts.sql` di Supabase.
+Empat perintah itu (typecheck, validasi SQL demo, uji unit, build produksi) adalah pemeriksaan standar sebelum perubahan di-commit. Jika menyentuh Web Push/Edge Function, jalankan juga `npm run push:check`. Mengubah daftar akun: sunting `src/demo/demoAccounts.ts`, jalankan `npm run demo:sql`, lalu jalankan ulang `supabase/04-demo-accounts.sql` di Supabase. `npm run demo:check` juga menjalankan `22-login-directory.sql` di PostgreSQL bersih dan memeriksa jumlah kartu, daftar kolom, dan hak akses anon. Menambah/mengubah berkas migrasi: jalankan `npm run setup:sql` agar `sql-setup-project-baru.sql` ikut memuat berkas baru.
 
 ## Deploy
 

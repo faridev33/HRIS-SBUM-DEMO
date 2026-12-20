@@ -5,22 +5,31 @@ import { corsHeaders, jsonResponse } from '../_shared/cors.ts';
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function resolveResetBaseOrigin(redirectTo?: string): string {
+  const defaultOrigin = (
+    Deno.env.get('APP_ORIGIN') ?? 'https://fix-pt-sinar-bunga-mas.vercel.app'
+  ).replace(/\/+$/, '');
+  const extraAllowed = (Deno.env.get('ALLOWED_ORIGINS') ?? '')
+    .split(',')
+    .map((item) => item.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  const allowed = new Set<string>([defaultOrigin, ...extraAllowed]);
+
   if (redirectTo) {
     try {
       const parsed = new URL(redirectTo);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      const isLocal =
+        parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+      if (
+        (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLocal)) &&
+        (allowed.has(parsed.origin) || isLocal)
+      ) {
         return parsed.origin;
       }
     } catch {
-      // fall through
+      // fall through ke origin bawaan yang terpercaya
     }
   }
-  // Tanpa redirectTo, pakai origin aplikasi yang sedang berjalan (diisi lewat secret
-  // APP_ORIGIN) agar tidak pernah menunjuk ke domain lama.
-  return (Deno.env.get('APP_ORIGIN') ?? 'https://fix-pt-sinar-bunga-mas.vercel.app').replace(
-    /\/+$/,
-    ''
-  );
+  return defaultOrigin;
 }
 
 Deno.serve(async (req) => {
@@ -47,6 +56,12 @@ Deno.serve(async (req) => {
     if (userErr || !userData?.user?.email) {
       return jsonResponse({ error: 'Akun autentikasi atau email karyawan tidak ditemukan.' }, 404);
     }
+
+    const { data: targetEmp } = await adminClient
+      .from('employees')
+      .select('role')
+      .eq('uid', uid)
+      .maybeSingle();
 
     const email = userData.user.email.trim().toLowerCase();
     const baseOrigin = resolveResetBaseOrigin(redirectToRaw);
@@ -75,20 +90,31 @@ Deno.serve(async (req) => {
       }
     }
 
-    // 2. Buat tautan recovery 1x pakai berbasis token_hash sebagai cadangan lintas perangkat/browser.
+    // 2. Buat tautan recovery 1x pakai hanya untuk akun non-HRD (akun HRD wajib via email resmi).
     let recoveryLink = '';
-    const { data: linkData, error: linkErr } = await adminClient.auth.admin.generateLink({
-      type: 'recovery',
-      email,
-      options: { redirectTo: resetPageUrl },
-    });
+    if (targetEmp?.role !== 'hrd') {
+      const { data: linkData, error: linkErr } = await adminClient.auth.admin.generateLink({
+        type: 'recovery',
+        email,
+        options: { redirectTo: resetPageUrl },
+      });
 
-    if (!linkErr && linkData?.properties?.hashed_token) {
-      const tokenHash = encodeURIComponent(linkData.properties.hashed_token);
-      recoveryLink = `${resetPageUrl}?token_hash=${tokenHash}&type=recovery`;
+      if (!linkErr && linkData?.properties?.hashed_token) {
+        const tokenHash = encodeURIComponent(linkData.properties.hashed_token);
+        recoveryLink = `${resetPageUrl}?token_hash=${tokenHash}&type=recovery`;
+      } else if (!emailSent) {
+        return jsonResponse(
+          { error: linkErr?.message || emailError || 'Gagal membuat tautan reset kata sandi.' },
+          400
+        );
+      }
     } else if (!emailSent) {
       return jsonResponse(
-        { error: linkErr?.message || emailError || 'Gagal membuat tautan reset kata sandi.' },
+        {
+          error:
+            emailError ||
+            'Reset kata sandi akun HRD hanya dikirim melalui email resmi. Periksa pengaturan SMTP Supabase.',
+        },
         400
       );
     }

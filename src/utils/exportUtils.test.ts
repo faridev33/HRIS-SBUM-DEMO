@@ -23,6 +23,8 @@ import {
   buildPayrollRecapExcel,
   buildSchedulesExcel,
   buildShiftSwapsExcel,
+  csvCell,
+  neutralizeSpreadsheetFormula,
   type FullExportDataset,
 } from './exportUtils';
 import {
@@ -511,4 +513,13 @@ test('buildInvoiceExcel emits INV IMUN, INV PAYROLL, and Saltab BPJS worksheets'
     summaryWithExtras.subtotalTagihan,
     summaryWithExtras.subtotalBiayaTenagaKerja + 500_000
   );
+});
+
+test('neutralizeSpreadsheetFormula & csvCell menetralkan injeksi rumus tapi membiarkan angka negatif', () => {
+  assert.equal(neutralizeSpreadsheetFormula('=HYPERLINK("http://x")'), '\'=HYPERLINK("http://x")');
+  assert.equal(neutralizeSpreadsheetFormula('+cmd|calc'), '\'+cmd|calc');
+  assert.equal(neutralizeSpreadsheetFormula('@SUM(A1:A2)'), '\'@SUM(A1:A2)');
+  assert.equal(neutralizeSpreadsheetFormula('-1+1'), '\'-1+1');
+  assert.equal(neutralizeSpreadsheetFormula('-15000'), '-15000');
+  assert.equal(csvCell('=1+1'), '\'=1+1');
 });

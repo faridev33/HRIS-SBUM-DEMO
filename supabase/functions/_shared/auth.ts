@@ -62,7 +62,7 @@ export async function assertAdminOrSupervisorCaller(
       : '';
   const isHrdEmployee = isActive && emp?.role === 'hrd' && divisionName === 'HRD';
 
-  if (isHrdEmployee || (grant && (!emp || isActive))) {
+  if (isHrdEmployee || (grant && (!emp || (isActive && emp.role === 'hrd')))) {
     return { uid: user.id, role: 'hrd', divisionId };
   }
 

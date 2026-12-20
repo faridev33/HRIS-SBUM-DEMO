@@ -109,7 +109,6 @@ AS $$
   SELECT auth.uid() IS NOT NULL
     AND (
       COALESCE((auth.jwt() ->> 'email_verified')::boolean, FALSE) IS TRUE
-      OR COALESCE((auth.jwt() -> 'user_metadata' ->> 'email_verified')::boolean, FALSE) IS TRUE
       OR EXISTS (
         SELECT 1
         FROM auth.users u
@@ -169,7 +168,7 @@ AS $$
           FROM public.admin_grants g
           LEFT JOIN public.employees e ON e.uid = g.uid
           WHERE g.uid = auth.uid()::text
-            AND (e.uid IS NULL OR e.is_active = TRUE)
+            AND (e.uid IS NULL OR (e.is_active = TRUE AND e.role = 'hrd'))
         )
       )
     );

@@ -92,6 +92,7 @@ begin
        or split_part(v_key, '/', 1) <> 'contracts'
        or split_part(v_key, '/', 2) <> v_uid
        or split_part(v_key, '/', 3) !~ '^[A-Za-z0-9._-]{1,160}$'
+       or split_part(v_key, '/', 4) <> ''
     then
       raise exception 'Berkas harus tersimpan di Cloudflare R2 folder contracts/%/.', v_uid;
     end if;
@@ -173,9 +174,30 @@ begin
     raise exception 'Belum ada hasil pindaian kontrak untuk diverifikasi.';
   end if;
 
+  -- Sinkronkan status kontrak tertandatangani pada tabel employees agar
+  -- konsisten dengan hasil validasi pindaian PKWT/PKO/PKWTT.
+  update public.employees
+     set contract_signed = (p_status = 'Valid'),
+         contract_signed_at = case
+           when p_status = 'Valid' then coalesce(contract_signed_at, now())
+           else null
+         end,
+         updated_at = now()
+   where uid = p_employee_uid;
+
   return true;
 end;
 $$;
+
+-- Backfill satu kali untuk kontrak yang sudah berstatus Valid agar
+-- kolom employees.contract_signed ikut sinkron.
+update public.employees e
+   set contract_signed = true,
+       contract_signed_at = coalesce(e.contract_signed_at, c.signed_scan_reviewed_at, now())
+  from public.employee_contracts c
+ where c.employee_uid = e.uid
+   and c.signed_scan_review_status = 'Valid'
+   and e.contract_signed = false;
 
 revoke all on function public.review_contract_scan(text, text, text) from public;
 grant execute on function public.review_contract_scan(text, text, text) to authenticated;

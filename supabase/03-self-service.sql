@@ -55,12 +55,23 @@ SET search_path = public
 AS $$
 DECLARE
   v_uid TEXT := auth.uid()::TEXT;
+  v_photo TEXT := btrim(p_photo_url);
 BEGIN
   IF v_uid IS NULL THEN
     RAISE EXCEPTION 'Sesi login tidak aktif.';
   END IF;
   IF NOT public.is_verified_user() THEN
     RAISE EXCEPTION 'Verifikasi email akun Anda terlebih dahulu.';
+  END IF;
+
+  IF p_photo_url IS NOT NULL AND v_photo <> '' THEN
+    IF NOT (
+      v_photo ~ '^(profiles|documents|contracts|attendance|todos)/[A-Za-z0-9_-]{1,128}/[A-Za-z0-9._-]{1,160}$'
+      OR v_photo ~* '^https://'
+      OR v_photo ~* '^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$'
+    ) THEN
+      RAISE EXCEPTION 'Format foto profil tidak diizinkan.' USING ERRCODE = '22023';
+    END IF;
   END IF;
 
   UPDATE public.employees

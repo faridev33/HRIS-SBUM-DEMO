@@ -62,6 +62,7 @@ const MIGRATIONS = [
   ['17-employee-inventory.sql', 'inventory_items, employee_inventory'],
   ['18-contract-signed-scan.sql', 'kolom pindaian kontrak'],
   ['19-contract-scan-review.sql', 'review pindaian kontrak'],
+  ['22-login-directory.sql', 'fungsi public.login_directory() untuk kartu login'],
   ['09-push-cron.sql', 'OPSIONAL: cron send-push (butuh pg_cron + pg_net + Vault)'],
 ];
 

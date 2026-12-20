@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   CheckCircle2,
   KeyRound,
@@ -14,14 +14,22 @@ import {
 } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
 import {
-  DEMO_ACCOUNTS,
+  DEMO_EMAIL_DOMAIN,
   DEMO_PASSWORD,
   DEMO_ROLE_LABELS,
   DEMO_ROLE_ORDER,
   type DemoRole,
 } from '../demo/demoAccounts';
-import { DEMO_SEEDED_ACCOUNTS } from '../demo/demoSeededAccounts';
+import { supabase } from '../supabase';
 import { AppVersionBadge } from './AppVersionBadge';
+import {
+  countCardsWithoutLogin,
+  loginBadgeLabel,
+  loginCardsFromDirectory,
+  loginDirectoryErrorHint,
+  resolveLoginCards,
+  type LoginCard,
+} from './loginDirectory';
 import { SbumFullLogo } from './SbumLogo';
 import { StarryBackdrop } from './StarryBackdrop';
 
@@ -32,27 +40,9 @@ interface LoginViewProps {
 type DemoRoleFilter = 'all' | DemoRole;
 
 /**
- * Bentuk minimal yang dipakai kartu "Masuk cepat": 50 akun awal dari
- * `demoAccounts.ts` + 20 akun hasil seeder skenario 2 tahun. Tipe dibuat longgar
- * (`division: string`) supaya keduanya bisa dipakai tanpa saling memaksa.
- */
-interface DemoLoginCard {
-  email: string;
-  name: string;
-  role: DemoRole;
-  division: string;
-  position: string;
-  nik: string;
-  joinDate: string;
-  active: boolean;
-  resignDate: string | null;
-}
-
-const LOGIN_CARDS: DemoLoginCard[] = [...DEMO_ACCOUNTS, ...DEMO_SEEDED_ACCOUNTS];
-
-/**
- * Login aplikasi DEMO: cari dan pilih salah satu akun demo
- * (kata sandi diisi otomatis).
+ * Login aplikasi: kartu akun dibaca dari database, jadi yang tampil adalah akun
+ * yang memang bisa masuk. Kata sandi tetap bisa diisi manual di bawah kartu untuk
+ * akun yang sandinya bukan kata sandi demo.
  */
 export function LoginView({ onLoginSuccess }: LoginViewProps) {
   const {
@@ -74,11 +64,63 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [demoRole, setDemoRole] = useState<DemoRoleFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [demoBusy, setDemoBusy] = useState<string | null>(null);
+  const [cardBusy, setCardBusy] = useState<string | null>(null);
+  const [manualBusy, setManualBusy] = useState(false);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  /** null = daftar database belum terbaca → kartu memakai daftar demo bawaan. */
+  const [directoryCards, setDirectoryCards] = useState<LoginCard[] | null>(null);
+  const [directoryLoading, setDirectoryLoading] = useState(true);
+  const [directoryError, setDirectoryError] = useState<string | null>(null);
+  /** Daftar akun demo hanya tampil bila pembacaannya gagal DAN diminta pengguna. */
+  const [showDemoFallback, setShowDemoFallback] = useState(false);
+  const passwordRef = useRef<HTMLInputElement | null>(null);
+
+  /**
+   * Baca kartu login dari database. Gagal baca (fungsi belum dipasang, jaringan,
+   * atau RLS) hanya menurunkan kartu ke daftar demo bawaan + peringatan; formulir
+   * email + kata sandi di bawahnya tetap jalan.
+   */
+  const loadDirectory = useCallback(async () => {
+    setDirectoryLoading(true);
+    if (!supabase) {
+      setDirectoryCards(null);
+      setDirectoryError(
+        'Supabase belum dikonfigurasi (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY kosong)',
+      );
+      setDirectoryLoading(false);
+      return;
+    }
+    const { data, error: rpcError } = await supabase.rpc('login_directory');
+    if (rpcError) {
+      setDirectoryCards(null);
+      setDirectoryError(rpcError.message);
+      setDirectoryLoading(false);
+      return;
+    }
+    const rows = loginCardsFromDirectory(data);
+    setDirectoryCards(rows);
+    setDirectoryError(null);
+    setDirectoryLoading(false);
+    // Database berisi tepat satu akun: isikan emailnya supaya tinggal ketik sandi.
+    if (rows.length === 1) {
+      setEmail((rows[0].email ?? '').trim().toLowerCase());
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadDirectory();
+  }, [loadDirectory]);
+
+  const { cards, source: cardSource } = resolveLoginCards(directoryCards, showDemoFallback);
+  const listFromDatabase = cardSource === 'database';
+  const usingDemoFallback = cardSource === 'demo';
+
+  const missingLoginCount = useMemo(() => countCardsWithoutLogin(cards), [cards]);
 
   const filteredAccounts = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    return LOGIN_CARDS.filter((account) => {
+    return cards.filter((account) => {
       if (demoRole !== 'all' && account.role !== demoRole) {
         return false;
       }
@@ -95,25 +137,60 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
         (!account.active && ('nonaktif'.includes(query) || 'resign'.includes(query) || 'keluar'.includes(query)))
       );
     });
-  }, [demoRole, searchQuery]);
+  }, [cards, demoRole, searchQuery]);
 
   /**
-   * Login sekali klik: setiap tombol akun demo mengirim email akun + kata sandi
-   * demo yang sama (DEMO_PASSWORD), jadi tidak ada yang perlu diketik.
+   * Kartu akun demo: satu klik masuk (kata sandi demo mengisi sendiri). Kartu
+   * akun lain (mis. HRD hasil `20-bootstrap-admin.sql`): isikan emailnya ke
+   * formulir dan pindahkan fokus ke kata sandi.
    */
-  const handleDemoLogin = async (account: DemoLoginCard) => {
-    if (demoBusy) return;
+  const handleCardLogin = async (account: LoginCard) => {
     setError(null);
     setInfoMsg(null);
-    setDemoBusy(account.email);
+    // Baris employees tanpa akun auth.users: percobaan login pasti ditolak
+    // "Email atau kata sandi salah", jadi jelaskan keadaan sebenarnya.
+    if (!account.hasLogin) {
+      setEmail(account.email);
+      setPassword('');
+      setInfoMsg(`Akun ${account.name} (${account.email}) baru ada sebagai baris kepegawaian; akun loginnya belum dibuat di Authentication → Users, jadi kata sandi apa pun akan ditolak. Buat akun loginnya dulu — untuk data seeder: tempel isi tmp/seed/akun-sc50.sql di Supabase SQL Editor, Run — lalu tekan tombol muat ulang.`);
+      return;
+    }
+    if (!account.demoPassword) {
+      setEmail(account.email);
+      setPassword('');
+      setInfoMsg(`Masukkan kata sandi untuk ${account.email}, lalu tekan Masuk.`);
+      passwordRef.current?.focus();
+      return;
+    }
+    if (cardBusy) return;
+    setCardBusy(account.email);
     const res = await loginWithEmail(account.email, DEMO_PASSWORD);
-    setDemoBusy(null);
+    setCardBusy(null);
     if (!res.ok) {
-      setError(`Gagal masuk sebagai ${account.name} (${account.email}): ${res.error}`);
+      setEmail(account.email);
+      setPassword('');
+      setError(`Gagal masuk sebagai ${account.name} (${account.email}): ${res.error} Kata sandi akun ini mungkin sudah diganti — isi di formulir bawah.`);
       return;
     }
     onLoginSuccess();
   };
+
+  const handleManualLogin = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (manualBusy) return;
+    setError(null);
+    setInfoMsg(null);
+    setManualBusy(true);
+    const res = await loginWithEmail(email, password);
+    setManualBusy(false);
+    if (!res.ok) {
+      setError(res.error);
+      return;
+    }
+    setPassword('');
+    onLoginSuccess();
+  };
+
   const handleResendVerification = async () => {
     setError(null);
     setInfoMsg(null);
@@ -144,7 +221,7 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
 
   /**
    * Jalan keluar bila email salah ketik atau kotak masuk tak bisa diakses:
-   * sesi Firebase ditutup, halaman kembali ke formulir masuk.
+   * sesi Supabase ditutup, halaman kembali ke formulir masuk.
    */
   const handleSignOut = async () => {
     setError(null);
@@ -273,7 +350,7 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
                 <div>
                   <h2 className="text-lg font-extrabold text-[#0B2453]">Masuk Aplikasi</h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Cari dan pilih salah satu akun demo di bawah untuk masuk
+                    Pilih akun Anda di daftar, atau isi email dan kata sandi di bawahnya.
                   </p>
                 </div>
 
@@ -281,115 +358,266 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
                 {infoMsg && <Banner tone="info" text={infoMsg} />}
 
                 <div className="space-y-3 rounded-2xl border border-[#C69214]/40 bg-amber-50/70 p-3.5">
-                  <div className="flex items-start gap-2">
-                    <Zap className="w-4 h-4 mt-0.5 text-[#C69214] shrink-0" />
-                    <div>
-                      <div className="text-xs font-extrabold text-[#0B2453]">
-                        Masuk cepat sebagai akun demo
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2">
+                      <Zap className="w-4 h-4 mt-0.5 text-[#C69214] shrink-0" />
+                      <div>
+                        <div className="text-xs font-extrabold text-[#0B2453]">
+                          {listFromDatabase
+                            ? 'Pilih akun Anda'
+                            : usingDemoFallback
+                              ? 'Daftar akun demo (bukan dari database)'
+                              : 'Masuk dengan email & kata sandi'}
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          {listFromDatabase
+                            ? `Daftar akun dibaca dari database — ${cards.length} akun yang ada. Akun @${DEMO_EMAIL_DOMAIN} langsung masuk; akun lain mengisi email lalu meminta kata sandi.`
+                            : usingDemoFallback
+                              ? 'Cadangan dari berkas aplikasi, bukan isi tabel employees. Jangan dipakai untuk menilai siapa yang masih aktif atau sudah keluar.'
+                              : 'Daftar akun dari database belum terbaca, jadi tidak ada kartu akun yang ditampilkan. Isi email dan kata sandi di bawah.'}
+                        </p>
                       </div>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
-                        Satu klik untuk masuk — tanpa perlu mengisi email atau kata sandi.
-                      </p>
                     </div>
-                  </div>
-
-                  <div>
-                    <label htmlFor="demo-user-search" className="sr-only">
-                      Cari user
-                    </label>
-                    <div className="relative">
-                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        id="demo-user-search"
-                        type="text"
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="Cari nama, NIK, jabatan, atau divisi..."
-                        className="w-full h-10 rounded-xl border border-slate-200 bg-white pl-9 pr-9 text-xs text-[#0B2453] focus:border-[#0B2453] focus:outline-none"
-                      />
-                      {searchQuery && (
-                        <button
-                          type="button"
-                          onClick={() => setSearchQuery('')}
-                          aria-label="Hapus pencarian user"
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setDemoRole('all')}
-                      className={`h-8 px-3 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
-                        demoRole === 'all'
-                          ? 'bg-[#0B2453] text-white border-[#0B2453]'
-                          : 'bg-white text-[#0B2453] border-slate-200 hover:border-[#C69214]'
-                      }`}
+                      onClick={() => void loadDirectory()}
+                      disabled={directoryLoading}
+                      aria-label="Muat ulang daftar akun dari database"
+                      title="Muat ulang daftar akun dari database"
+                      className="shrink-0 h-8 w-8 rounded-full bg-white border border-slate-200 text-slate-500 hover:border-[#C69214] hover:text-[#0B2453] disabled:opacity-50 cursor-pointer inline-flex items-center justify-center"
                     >
-                      Semua ({LOGIN_CARDS.length})
+                      <RefreshCw className={`w-3.5 h-3.5 ${directoryLoading ? 'animate-spin' : ''}`} />
                     </button>
-                    {DEMO_ROLE_ORDER.map((role) => (
-                      <button
-                        key={role}
-                        type="button"
-                        onClick={() => setDemoRole(role)}
-                        className={`h-8 px-3 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
-                          demoRole === role
-                            ? 'bg-[#0B2453] text-white border-[#0B2453]'
-                            : 'bg-white text-[#0B2453] border-slate-200 hover:border-[#C69214]'
-                        }`}
-                      >
-                        {DEMO_ROLE_LABELS[role]} (
-                        {LOGIN_CARDS.filter((account) => account.role === role).length})
-                      </button>
-                    ))}
                   </div>
 
-                  {filteredAccounts.length === 0 ? (
-                    <div className="rounded-xl border border-dashed border-slate-200 bg-white/80 px-3 py-6 text-center text-xs text-slate-500">
-                      User tidak ditemukan untuk &ldquo;{searchQuery.trim()}&rdquo;.
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-80 overflow-y-auto pr-1">
-                      {filteredAccounts.map((account) => (
+                  {directoryError && !directoryLoading && (
+                    <Banner
+                      tone="error"
+                      text={`Daftar akun tidak bisa dibaca dari database (${directoryError}). ${loginDirectoryErrorHint(directoryError)} Kartu akun sengaja tidak ditampilkan supaya tidak ada nama yang tidak ada di database.`}
+                    />
+                  )}
+
+                  {!directoryLoading && !listFromDatabase && (
+                    <p className="text-[11px] text-slate-500">
+                      {usingDemoFallback ? (
                         <button
-                          key={account.email}
                           type="button"
-                          onClick={() => void handleDemoLogin(account)}
-                          disabled={Boolean(demoBusy)}
-                          title={account.active ? account.email : `${account.email} (Keluar ${account.resignDate})`}
-                          className={`text-left rounded-xl border px-3 py-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
-                            account.active
-                              ? 'border-slate-200 bg-white hover:border-[#C69214] hover:bg-amber-50/60'
-                              : 'border-rose-200/80 bg-rose-50/40 hover:border-rose-300'
+                          onClick={() => setShowDemoFallback(false)}
+                          className="font-bold text-[#0B2453] underline cursor-pointer"
+                        >
+                          Sembunyikan daftar akun demo
+                        </button>
+                      ) : (
+                        <>
+                          Butuh akun demo untuk mencoba aplikasi?{' '}
+                          <button
+                            type="button"
+                            onClick={() => setShowDemoFallback(true)}
+                            className="font-bold text-[#0B2453] underline cursor-pointer"
+                          >
+                            Tampilkan daftar akun demo (bukan dari database)
+                          </button>
+                        </>
+                      )}
+                    </p>
+                  )}
+
+                  {directoryLoading ? (
+                    <div className="rounded-xl border border-dashed border-slate-200 bg-white/80 px-3 py-6 text-xs text-slate-500 flex items-center justify-center gap-2">
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      Membaca daftar akun dari database...
+                    </div>
+                  ) : cards.length === 0 ? (
+                    listFromDatabase ? (
+                      <div className="rounded-xl border border-dashed border-slate-200 bg-white/80 px-3 py-6 text-center text-xs text-slate-500">
+                        Belum ada akun di database. Buat akun HRD pertama dengan
+                        supabase/20-bootstrap-admin.sql, lalu muat ulang daftar ini.
+                      </div>
+                    ) : null
+                  ) : (
+                    <>
+                      <div>
+                        <label htmlFor="login-user-search" className="sr-only">
+                          Cari user
+                        </label>
+                        <div className="relative">
+                          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            id="login-user-search"
+                            type="text"
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            placeholder="Cari nama, NIK, jabatan, atau divisi..."
+                            className="w-full h-10 rounded-xl border border-slate-200 bg-white pl-9 pr-9 text-xs text-[#0B2453] focus:border-[#0B2453] focus:outline-none"
+                          />
+                          {searchQuery && (
+                            <button
+                              type="button"
+                              onClick={() => setSearchQuery('')}
+                              aria-label="Hapus pencarian user"
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setDemoRole('all')}
+                          className={`h-8 px-3 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
+                            demoRole === 'all'
+                              ? 'bg-[#0B2453] text-white border-[#0B2453]'
+                              : 'bg-white text-[#0B2453] border-slate-200 hover:border-[#C69214]'
                           }`}
                         >
-                          <span className="flex items-center justify-between gap-1.5">
-                            <span className="text-[11px] font-bold text-[#0B2453] truncate">
-                              {demoBusy === account.email ? 'Masuk…' : account.name}
-                            </span>
-                            {!account.active && (
-                              <span className="shrink-0 text-[9px] font-extrabold px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700">
-                                Keluar
-                              </span>
-                            )}
-                          </span>
-                          <span className="block text-[10px] text-slate-500 truncate">
-                            {account.position} · {account.division} · {account.nik}
-                          </span>
+                          Semua ({cards.length})
                         </button>
-                      ))}
-                    </div>
+                        {DEMO_ROLE_ORDER.map((role) => (
+                          <button
+                            key={role}
+                            type="button"
+                            onClick={() => setDemoRole(role)}
+                            className={`h-8 px-3 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
+                              demoRole === role
+                                ? 'bg-[#0B2453] text-white border-[#0B2453]'
+                                : 'bg-white text-[#0B2453] border-slate-200 hover:border-[#C69214]'
+                            }`}
+                          >
+                            {DEMO_ROLE_LABELS[role]} (
+                            {cards.filter((account) => account.role === role).length})
+                          </button>
+                        ))}
+                      </div>
+
+                      {missingLoginCount > 0 && (
+                        <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] leading-relaxed text-amber-900">
+                          <span className="font-extrabold">
+                            {missingLoginCount} dari {cards.length} akun belum punya akun login
+                          </span>{' '}
+                          (badge kuning): barisnya ada di tabel employees, tetapi emailnya belum
+                          terdaftar di Authentication → Users, jadi kartu itu tidak bisa dipakai
+                          masuk. Buat akun loginnya di Authentication → Users, atau tempel isi
+                          tmp/seed/akun-sc50.sql (sandi DemoSbe2026!) di Supabase SQL Editor lalu
+                          tekan Run, kemudian tekan tombol muat ulang di sini.
+                        </div>
+                      )}
+
+                      {filteredAccounts.length === 0 ? (
+                        <div className="rounded-xl border border-dashed border-slate-200 bg-white/80 px-3 py-6 text-center text-xs text-slate-500">
+                          User tidak ditemukan untuk &ldquo;{searchQuery.trim()}&rdquo;.
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-80 overflow-y-auto pr-1">
+                          {filteredAccounts.map((account) => (
+                            <button
+                              key={account.email}
+                              type="button"
+                              onClick={() => void handleCardLogin(account)}
+                              disabled={Boolean(cardBusy || manualBusy)}
+                              title={
+                                account.hasLogin
+                                  ? account.active
+                                    ? account.email
+                                    : `${account.email} (nonaktif)`
+                                  : `${account.email} — belum punya akun login`
+                              }
+                              className={`text-left rounded-xl border px-3 py-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
+                                !account.hasLogin
+                                  ? 'border-amber-200/80 bg-amber-50/60 hover:border-amber-300'
+                                  : account.active
+                                    ? 'border-slate-200 bg-white hover:border-[#C69214] hover:bg-amber-50/60'
+                                    : 'border-rose-200/80 bg-rose-50/40 hover:border-rose-300'
+                              }`}
+                            >
+                              <span className="flex items-center justify-between gap-1.5">
+                                <span className="text-[11px] font-bold text-[#0B2453] truncate">
+                                  {cardBusy === account.email ? 'Masuk…' : account.name}
+                                </span>
+                                {loginBadgeLabel(account) && (
+                                  <span
+                                    className={`shrink-0 text-[9px] font-extrabold px-1.5 py-0.5 rounded-full ${
+                                      account.hasLogin
+                                        ? 'bg-rose-100 text-rose-700'
+                                        : 'bg-amber-100 text-amber-800'
+                                    }`}
+                                  >
+                                    {loginBadgeLabel(account)}
+                                  </span>
+                                )}
+                              </span>
+                              <span className="block text-[10px] text-slate-500 truncate">
+                                {[account.position, account.division, account.nik]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
 
+                <form onSubmit={(event) => void handleManualLogin(event)} className="space-y-3">
+                  <div>
+                    <label
+                      htmlFor="login-email"
+                      className="block text-[11px] font-bold text-[#0B2453] mb-1"
+                    >
+                      Email
+                    </label>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="login-email"
+                        type="email"
+                        required
+                        autoComplete="username"
+                        value={email}
+                        onChange={(event) => setEmail(event.target.value)}
+                        placeholder="nama@perusahaan.co.id"
+                        className="w-full h-10 rounded-xl border border-slate-200 bg-white pl-9 pr-3 text-xs text-[#0B2453] focus:border-[#0B2453] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="login-password"
+                      className="block text-[11px] font-bold text-[#0B2453] mb-1"
+                    >
+                      Kata sandi
+                    </label>
+                    <div className="relative">
+                      <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="login-password"
+                        ref={passwordRef}
+                        type="password"
+                        required
+                        autoComplete="current-password"
+                        value={password}
+                        onChange={(event) => setPassword(event.target.value)}
+                        placeholder="Kata sandi akun"
+                        className="w-full h-10 rounded-xl border border-slate-200 bg-white pl-9 pr-3 text-xs text-[#0B2453] focus:border-[#0B2453] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={manualBusy}
+                    className="w-full h-11 rounded-xl bg-[#0B2453] text-white text-sm font-bold hover:bg-[#143470] disabled:opacity-60 cursor-pointer"
+                  >
+                    {manualBusy ? 'Masuk...' : 'Masuk'}
+                  </button>
+                </form>
+
                 <div className="pt-3 border-t border-slate-100 text-[11px] text-slate-400">
                   Aplikasi demo memakai proyek Supabase dan Cloudflare terpisah dari aplikasi
-                  produksi.
+                  produksi. Kartu akun mengikuti isi tabel <code>employees</code>; NIK dan data
+                  pribadi lain tidak dibuka ke halaman login.
                 </div>
               </div>
             )}
