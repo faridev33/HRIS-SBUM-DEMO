@@ -880,7 +880,6 @@ AS $$
   SELECT auth.uid() IS NOT NULL
     AND (
       COALESCE((auth.jwt() ->> 'email_verified')::boolean, FALSE) IS TRUE
-      OR COALESCE((auth.jwt() -> 'user_metadata' ->> 'email_verified')::boolean, FALSE) IS TRUE
       OR EXISTS (
         SELECT 1
         FROM auth.users u
@@ -940,7 +939,7 @@ AS $$
           FROM public.admin_grants g
           LEFT JOIN public.employees e ON e.uid = g.uid
           WHERE g.uid = auth.uid()::text
-            AND (e.uid IS NULL OR e.is_active = TRUE)
+            AND (e.uid IS NULL OR (e.is_active = TRUE AND e.role = 'hrd'))
         )
       )
     );
@@ -1542,12 +1541,23 @@ SET search_path = public
 AS $$
 DECLARE
   v_uid TEXT := auth.uid()::TEXT;
+  v_photo TEXT := btrim(p_photo_url);
 BEGIN
   IF v_uid IS NULL THEN
     RAISE EXCEPTION 'Sesi login tidak aktif.';
   END IF;
   IF NOT public.is_verified_user() THEN
     RAISE EXCEPTION 'Verifikasi email akun Anda terlebih dahulu.';
+  END IF;
+
+  IF p_photo_url IS NOT NULL AND v_photo <> '' THEN
+    IF NOT (
+      v_photo ~ '^(profiles|documents|contracts|attendance|todos)/[A-Za-z0-9_-]{1,128}/[A-Za-z0-9._-]{1,160}$'
+      OR v_photo ~* '^https://'
+      OR v_photo ~* '^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$'
+    ) THEN
+      RAISE EXCEPTION 'Format foto profil tidak diizinkan.' USING ERRCODE = '22023';
+    END IF;
   END IF;
 
   UPDATE public.employees
@@ -3413,6 +3423,7 @@ begin
        or split_part(v_key, '/', 1) <> 'contracts'
        or split_part(v_key, '/', 2) <> v_uid
        or split_part(v_key, '/', 3) !~ '^[A-Za-z0-9._-]{1,160}$'
+       or split_part(v_key, '/', 4) <> ''
     then
       raise exception 'Berkas harus tersimpan di Cloudflare R2 folder contracts/%/.', v_uid;
     end if;
@@ -3494,9 +3505,30 @@ begin
     raise exception 'Belum ada hasil pindaian kontrak untuk diverifikasi.';
   end if;
 
+  -- Sinkronkan status kontrak tertandatangani pada tabel employees agar
+  -- konsisten dengan hasil validasi pindaian PKWT/PKO/PKWTT.
+  update public.employees
+     set contract_signed = (p_status = 'Valid'),
+         contract_signed_at = case
+           when p_status = 'Valid' then coalesce(contract_signed_at, now())
+           else null
+         end,
+         updated_at = now()
+   where uid = p_employee_uid;
+
   return true;
 end;
 $$;
+
+-- Backfill satu kali untuk kontrak yang sudah berstatus Valid agar
+-- kolom employees.contract_signed ikut sinkron.
+update public.employees e
+   set contract_signed = true,
+       contract_signed_at = coalesce(e.contract_signed_at, c.signed_scan_reviewed_at, now())
+  from public.employee_contracts c
+ where c.employee_uid = e.uid
+   and c.signed_scan_review_status = 'Valid'
+   and e.contract_signed = false;
 
 revoke all on function public.review_contract_scan(text, text, text) from public;
 grant execute on function public.review_contract_scan(text, text, text) to authenticated;
@@ -3600,6 +3632,868 @@ NOTIFY pgrst, 'reload schema';
 --   SELECT * FROM public.login_directory() ORDER BY name;
 --   -- baris kepegawaian yang belum punya akun login (kartunya akan ditandai):
 --   SELECT email, name FROM public.login_directory() WHERE NOT has_login;
+
+
+-- #############################################################################
+-- ### 23-security-audit-hardening.sql
+-- #############################################################################
+
+-- =============================================================================
+-- MIGRASI 23 — PENGUATAN KEAMANAN AUDIT PENUH (RLS, TRIGGER & RPC)
+-- =============================================================================
+-- Memperbaiki temuan audit keamanan tanpa memutus alur sah HRD/Supervisor/Karyawan:
+-- 1. `is_verified_user()` tidak lagi mempercayai `user_metadata.email_verified`
+--    yang dapat diubah sendiri oleh user lewat `auth.updateUser()`.
+-- 2. `is_admin()` memastikan pemilik `admin_grants` yang masih punya baris
+--    `employees` tetap wajib berstatus aktif & berperan `'hrd'`, serta trigger
+--    otomatis mencabut `admin_grants` ketika peran turun dari `'hrd'`.
+-- 3. Trigger `guard_sensitive_profile_columns` dan `guard_employee_salary`
+--    berlaku untuk `BEFORE INSERT OR UPDATE` (tidak bisa dilewati lewat INSERT).
+-- 4. Guard kolom sisi server (`BEFORE INSERT OR UPDATE`) pada `attendance_records`,
+--    `leave_requests`, `overtime_requests`, `shift_swap_requests`, `todo_tasks`,
+--    dan `employee_documents` agar karyawan tidak dapat menyetujui/memvalidasi
+--    atau memanipulasi angka lembur/presensi miliknya sendiri lewat REST API.
+-- 5. Validasi skema URL aman pada `update_my_contact` dan segmen key R2 di
+--    `submit_my_contract_scan`.
+--
+-- Aman dijalankan berulang (idempoten). Jalankan di Supabase SQL Editor.
+-- =============================================================================
+
+BEGIN;
+
+-- ---------------------------------------------------------------------------
+-- 1. is_verified_user(): hanya klaim root JWT / auth.users.email_confirmed_at
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.is_verified_user()
+RETURNS BOOLEAN
+LANGUAGE SQL
+STABLE
+SECURITY DEFINER
+SET search_path = public, auth
+AS $$
+  SELECT auth.uid() IS NOT NULL
+    AND (
+      COALESCE((auth.jwt() ->> 'email_verified')::boolean, FALSE) IS TRUE
+      OR EXISTS (
+        SELECT 1
+        FROM auth.users u
+        WHERE u.id = auth.uid()
+          AND u.email_confirmed_at IS NOT NULL
+      )
+    );
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 2. is_admin() + sinkronisasi otomatis admin_grants saat demosi/nonaktif
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.is_admin()
+RETURNS BOOLEAN
+LANGUAGE SQL
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT public.is_bootstrap_admin()
+    OR (
+      public.is_verified_user() AND (
+        EXISTS (
+          SELECT 1
+          FROM public.employees e
+          JOIN public.divisions d ON d.id = e.division_id
+          WHERE e.uid = auth.uid()::text
+            AND e.is_active = TRUE
+            AND e.role = 'hrd'
+            AND d.name = 'HRD'
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM public.admin_grants g
+          LEFT JOIN public.employees e ON e.uid = g.uid
+          WHERE g.uid = auth.uid()::text
+            AND (e.uid IS NULL OR (e.is_active = TRUE AND e.role = 'hrd'))
+        )
+      )
+    );
+$$;
+
+CREATE OR REPLACE FUNCTION public.sync_admin_grants_on_employee_change()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF NEW.role <> 'hrd' OR NEW.is_active = FALSE THEN
+    DELETE FROM public.admin_grants WHERE uid = NEW.uid;
+  END IF;
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_sync_admin_grants_on_employee_change ON public.employees;
+CREATE TRIGGER trg_sync_admin_grants_on_employee_change
+  AFTER UPDATE OF role, is_active ON public.employees
+  FOR EACH ROW EXECUTE FUNCTION public.sync_admin_grants_on_employee_change();
+
+-- Bersihkan grant yatim jika sebelumnya sudah ada user yang didemosikan/nonaktif.
+DELETE FROM public.admin_grants g
+USING public.employees e
+WHERE e.uid = g.uid
+  AND (e.role <> 'hrd' OR e.is_active = FALSE);
+
+-- ---------------------------------------------------------------------------
+-- 3. Perluas guard pajak/rekening & gaji agar melindungi INSERT juga
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.guard_sensitive_profile_columns()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF auth.uid() IS NULL OR COALESCE(auth.jwt() ->> 'role', '') = 'service_role' THEN
+    RETURN NEW;
+  END IF;
+  IF public.is_admin() THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    IF COALESCE(NEW.ptkp_status, '') <> ''
+       OR COALESCE(NEW.ptkp_scheme, 'otomatis') <> 'otomatis'
+       OR COALESCE(NEW.tax_employment_status, 'tetap') <> 'tetap'
+       OR NEW.family_verified_at IS NOT NULL
+       OR COALESCE(NEW.marital_status, '') <> ''
+       OR NEW.children_count IS NOT NULL
+       OR COALESCE(NEW.dependents_others, 0) <> 0
+       OR COALESCE(NEW.npwp_number, '') <> ''
+       OR COALESCE(NEW.bank_name, '') <> ''
+       OR COALESCE(NEW.bank_account_number, '') <> ''
+       OR COALESCE(NEW.bank_account_name, '') <> ''
+    THEN
+      RAISE EXCEPTION 'Kolom pajak (PTKP/status/NPWP), data keluarga, dan rekening hanya boleh diisi Admin HRD.'
+        USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF NEW.ptkp_status          IS DISTINCT FROM OLD.ptkp_status
+     OR NEW.ptkp_scheme        IS DISTINCT FROM OLD.ptkp_scheme
+     OR NEW.tax_employment_status IS DISTINCT FROM OLD.tax_employment_status
+     OR NEW.family_verified_at IS DISTINCT FROM OLD.family_verified_at
+     OR NEW.marital_status     IS DISTINCT FROM OLD.marital_status
+     OR NEW.children_count     IS DISTINCT FROM OLD.children_count
+     OR NEW.dependents_others  IS DISTINCT FROM OLD.dependents_others
+     OR NEW.npwp_number        IS DISTINCT FROM OLD.npwp_number
+     OR NEW.bank_name          IS DISTINCT FROM OLD.bank_name
+     OR NEW.bank_account_number IS DISTINCT FROM OLD.bank_account_number
+     OR NEW.bank_account_name  IS DISTINCT FROM OLD.bank_account_name
+  THEN
+    RAISE EXCEPTION 'Kolom pajak (PTKP/status/NPWP), data keluarga, dan rekening hanya boleh diubah Admin HRD.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_guard_sensitive_profile_columns ON public.employee_profiles;
+CREATE TRIGGER trg_guard_sensitive_profile_columns
+  BEFORE INSERT OR UPDATE ON public.employee_profiles
+  FOR EACH ROW EXECUTE FUNCTION public.guard_sensitive_profile_columns();
+
+CREATE OR REPLACE FUNCTION public.guard_employee_salary()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF auth.uid() IS NULL OR COALESCE(auth.jwt() ->> 'role', '') = 'service_role' THEN
+    RETURN NEW;
+  END IF;
+  IF public.is_admin() THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    IF COALESCE(NEW.base_salary, 0) <> 0 OR NEW.attendance_exempt IS TRUE THEN
+      RAISE EXCEPTION 'Gaji pokok dan bebas presensi hanya boleh ditetapkan Admin HRD.'
+        USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF NEW.base_salary IS DISTINCT FROM OLD.base_salary
+     OR NEW.attendance_exempt IS DISTINCT FROM OLD.attendance_exempt
+     OR NEW.role IS DISTINCT FROM OLD.role
+  THEN
+    RAISE EXCEPTION 'Gaji pokok, peran, dan status bebas presensi hanya boleh diubah Admin HRD.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_guard_employee_salary ON public.employees;
+CREATE TRIGGER trg_guard_employee_salary
+  BEFORE INSERT OR UPDATE ON public.employees
+  FOR EACH ROW EXECUTE FUNCTION public.guard_employee_salary();
+
+-- ---------------------------------------------------------------------------
+-- 4. Guard kolom workflow pada presensi, dokumen, cuti, lembur, tukar shift, tugas
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.guard_attendance_columns()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF public.is_admin() THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.admin_validation_status <> 'Menunggu'
+       OR COALESCE(NEW.admin_validation_notes, '') <> ''
+       OR COALESCE(NEW.validated_by, '') <> ''
+       OR NEW.validated_at IS NOT NULL
+    THEN
+      RAISE EXCEPTION 'Status validasi presensi hanya boleh ditetapkan Admin/Supervisor.'
+        USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF public.is_supervisor_of(NEW.employee_uid) THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.employee_uid IS DISTINCT FROM OLD.employee_uid
+     OR NEW.attendance_date IS DISTINCT FROM OLD.attendance_date
+     OR NEW.shift_code IS DISTINCT FROM OLD.shift_code
+     OR NEW.clock_in_time IS DISTINCT FROM OLD.clock_in_time
+     OR NEW.late_minutes IS DISTINCT FROM OLD.late_minutes
+     OR NEW.admin_validation_status IS DISTINCT FROM OLD.admin_validation_status
+     OR NEW.admin_validation_notes IS DISTINCT FROM OLD.admin_validation_notes
+     OR NEW.validated_by IS DISTINCT FROM OLD.validated_by
+     OR NEW.validated_at IS DISTINCT FROM OLD.validated_at
+  THEN
+    RAISE EXCEPTION 'Karyawan tidak diizinkan mengubah jam masuk, keterlambatan, atau hasil validasi presensi.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_guard_attendance_columns ON public.attendance_records;
+CREATE TRIGGER trg_guard_attendance_columns
+  BEFORE INSERT OR UPDATE ON public.attendance_records
+  FOR EACH ROW EXECUTE FUNCTION public.guard_attendance_columns();
+
+CREATE OR REPLACE FUNCTION public.guard_employee_document_columns()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF auth.uid() IS NULL OR COALESCE(auth.jwt() ->> 'role', '') = 'service_role' THEN
+    RETURN NEW;
+  END IF;
+  IF public.is_admin() THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.validation_status <> 'Menunggu'
+       OR COALESCE(NEW.validation_notes, '') <> ''
+       OR COALESCE(NEW.validated_by, '') <> ''
+       OR NEW.validated_at IS NOT NULL
+    THEN
+      RAISE EXCEPTION 'Status validasi KTP/KK hanya boleh ditetapkan Admin/Supervisor.'
+        USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF public.is_supervisor_of(NEW.employee_uid) THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.validation_status <> 'Menunggu'
+     OR COALESCE(NEW.validation_notes, '') <> ''
+     OR COALESCE(NEW.validated_by, '') <> ''
+     OR NEW.validated_at IS NOT NULL
+  THEN
+    RAISE EXCEPTION 'Karyawan tidak diizinkan menyetujui dokumen KTP/KK miliknya sendiri.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_guard_employee_document_columns ON public.employee_documents;
+CREATE TRIGGER trg_guard_employee_document_columns
+  BEFORE INSERT OR UPDATE ON public.employee_documents
+  FOR EACH ROW EXECUTE FUNCTION public.guard_employee_document_columns();
+
+CREATE OR REPLACE FUNCTION public.guard_leave_and_overtime_columns()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF auth.uid() IS NULL OR COALESCE(auth.jwt() ->> 'role', '') = 'service_role' THEN
+    RETURN NEW;
+  END IF;
+  IF public.is_admin() OR public.is_supervisor_of(NEW.employee_uid) THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'Menunggu'
+       OR COALESCE(NEW.hrd_status, '') <> ''
+       OR COALESCE(NEW.supervisor_status, '') NOT IN ('', 'Menunggu')
+       OR COALESCE(NEW.reviewed_by, '') <> ''
+       OR COALESCE(NEW.hrd_reviewed_by, '') <> ''
+       OR NEW.hrd_reviewed_at IS NOT NULL
+       OR COALESCE(NEW.supervisor_reviewed_by, '') <> ''
+       OR NEW.supervisor_reviewed_at IS NOT NULL
+    THEN
+      RAISE EXCEPTION 'Pengajuan baru harus berstatus Menunggu.'
+        USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF NEW.status IS DISTINCT FROM OLD.status
+     OR NEW.hrd_status IS DISTINCT FROM OLD.hrd_status
+     OR NEW.supervisor_status IS DISTINCT FROM OLD.supervisor_status
+     OR NEW.reviewed_by IS DISTINCT FROM OLD.reviewed_by
+     OR NEW.hrd_reviewed_by IS DISTINCT FROM OLD.hrd_reviewed_by
+     OR NEW.hrd_reviewed_at IS DISTINCT FROM OLD.hrd_reviewed_at
+     OR NEW.supervisor_reviewed_by IS DISTINCT FROM OLD.supervisor_reviewed_by
+     OR NEW.supervisor_reviewed_at IS DISTINCT FROM OLD.supervisor_reviewed_at
+  THEN
+    RAISE EXCEPTION 'Status persetujuan hanya boleh diubah oleh Supervisor atau Admin HRD.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF TG_TABLE_NAME = 'overtime_requests' AND (
+     NEW.hours IS DISTINCT FROM OLD.hours
+     OR NEW.estimated_pay IS DISTINCT FROM OLD.estimated_pay
+  ) THEN
+    RAISE EXCEPTION 'Jam dan estimasi upah lembur tidak boleh diubah sepihak.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF TG_TABLE_NAME = 'leave_requests' AND (
+     NEW.days IS DISTINCT FROM OLD.days
+     OR NEW.backup_activated IS DISTINCT FROM OLD.backup_activated
+  ) THEN
+    RAISE EXCEPTION 'Jumlah hari atau aktivasi pengganti cuti hanya boleh diubah pengelola.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_guard_leave_columns ON public.leave_requests;
+CREATE TRIGGER trg_guard_leave_columns
+  BEFORE INSERT OR UPDATE ON public.leave_requests
+  FOR EACH ROW EXECUTE FUNCTION public.guard_leave_and_overtime_columns();
+
+DROP TRIGGER IF EXISTS trg_guard_overtime_columns ON public.overtime_requests;
+CREATE TRIGGER trg_guard_overtime_columns
+  BEFORE INSERT OR UPDATE ON public.overtime_requests
+  FOR EACH ROW EXECUTE FUNCTION public.guard_leave_and_overtime_columns();
+
+CREATE OR REPLACE FUNCTION public.guard_shift_swap_columns()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF auth.uid() IS NULL OR COALESCE(auth.jwt() ->> 'role', '') = 'service_role' THEN
+    RETURN NEW;
+  END IF;
+  IF public.is_admin() OR public.is_supervisor_of(NEW.employee_uid) THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'Menunggu'
+       OR COALESCE(NEW.hrd_status, '') <> ''
+       OR COALESCE(NEW.supervisor_status, '') NOT IN ('', 'Menunggu')
+       OR COALESCE(NEW.peer_status, 'Menunggu') <> 'Menunggu'
+       OR COALESCE(NEW.reviewed_by, '') <> ''
+    THEN
+      RAISE EXCEPTION 'Pengajuan tukar shift baru harus berstatus Menunggu.'
+        USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF OLD.status <> 'Menunggu' THEN
+    RAISE EXCEPTION 'Pengajuan tukar shift yang sudah diputuskan tidak dapat diubah.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  -- Karyawan pengaju tidak boleh menyetujui respon rekan (peer_status) miliknya sendiri.
+  IF auth.uid()::text = OLD.employee_uid AND NEW.peer_status IS DISTINCT FROM OLD.peer_status THEN
+    RAISE EXCEPTION 'Persetujuan rekan hanya boleh diisi oleh rekan tujuan tukar shift.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF NEW.status IS DISTINCT FROM OLD.status
+     OR NEW.hrd_status IS DISTINCT FROM OLD.hrd_status
+     OR NEW.supervisor_status IS DISTINCT FROM OLD.supervisor_status
+     OR NEW.reviewed_by IS DISTINCT FROM OLD.reviewed_by
+     OR NEW.employee_uid IS DISTINCT FROM OLD.employee_uid
+     OR NEW.target_uid IS DISTINCT FROM OLD.target_uid
+     OR NEW.swap_date IS DISTINCT FROM OLD.swap_date
+     OR NEW.from_shift IS DISTINCT FROM OLD.from_shift
+     OR NEW.to_shift IS DISTINCT FROM OLD.to_shift
+     OR NEW.target_shift_code IS DISTINCT FROM OLD.target_shift_code
+  THEN
+    RAISE EXCEPTION 'Keputusan akhir dan detail jadwal tukar shift hanya boleh diubah Supervisor/HRD.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_guard_shift_swap_columns ON public.shift_swap_requests;
+CREATE TRIGGER trg_guard_shift_swap_columns
+  BEFORE INSERT OR UPDATE ON public.shift_swap_requests
+  FOR EACH ROW EXECUTE FUNCTION public.guard_shift_swap_columns();
+
+CREATE OR REPLACE FUNCTION public.guard_todo_task_columns()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF auth.uid() IS NULL OR COALESCE(auth.jwt() ->> 'role', '') = 'service_role' THEN
+    RETURN NEW;
+  END IF;
+  IF public.is_admin() OR public.is_supervisor_of(NEW.assigned_to_uid) THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.status = 'Selesai'
+     OR NEW.reviewed_by IS DISTINCT FROM OLD.reviewed_by
+     OR NEW.reviewed_at IS DISTINCT FROM OLD.reviewed_at
+     OR NEW.review_notes IS DISTINCT FROM OLD.review_notes
+     OR NEW.assigned_to_uid IS DISTINCT FROM OLD.assigned_to_uid
+     OR NEW.assigned_by_uid IS DISTINCT FROM OLD.assigned_by_uid
+  THEN
+    RAISE EXCEPTION 'Penilaian akhir tugas hanya boleh dilakukan oleh Supervisor atau Admin HRD.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_guard_todo_task_columns ON public.todo_tasks;
+CREATE TRIGGER trg_guard_todo_task_columns
+  BEFORE UPDATE ON public.todo_tasks
+  FOR EACH ROW EXECUTE FUNCTION public.guard_todo_task_columns();
+
+-- ---------------------------------------------------------------------------
+-- 5. Validasi skema photo_url di update_my_contact() + kontrak key R2
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.update_my_contact(
+  p_phone TEXT DEFAULT NULL,
+  p_address TEXT DEFAULT NULL,
+  p_photo_url TEXT DEFAULT NULL
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid TEXT := auth.uid()::TEXT;
+  v_photo TEXT := btrim(p_photo_url);
+BEGIN
+  IF v_uid IS NULL THEN
+    RAISE EXCEPTION 'Sesi login tidak aktif.';
+  END IF;
+  IF NOT public.is_verified_user() THEN
+    RAISE EXCEPTION 'Verifikasi email akun Anda terlebih dahulu.';
+  END IF;
+
+  IF p_photo_url IS NOT NULL AND v_photo <> '' THEN
+    IF NOT (
+      v_photo ~ '^(profiles|documents|contracts|attendance|todos)/[A-Za-z0-9_-]{1,128}/[A-Za-z0-9._-]{1,160}$'
+      OR v_photo ~* '^https://'
+      OR v_photo ~* '^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$'
+    ) THEN
+      RAISE EXCEPTION 'Format foto profil tidak diizinkan.' USING ERRCODE = '22023';
+    END IF;
+  END IF;
+
+  UPDATE public.employees
+     SET phone = CASE
+                   WHEN p_phone IS NULL THEN phone
+                   ELSE LEFT(COALESCE(p_phone, ''), 30)
+                 END,
+         address = CASE
+                     WHEN p_address IS NULL THEN address
+                     ELSE LEFT(COALESCE(p_address, ''), 240)
+                   END,
+         photo_url = CASE
+                       WHEN p_photo_url IS NULL THEN photo_url
+                       ELSE COALESCE(p_photo_url, '')
+                     END,
+         updated_at = NOW()
+   WHERE uid = v_uid
+     AND is_active = TRUE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Akun karyawan tidak ditemukan atau sudah nonaktif.';
+  END IF;
+
+  RETURN TRUE;
+END;
+$$;
+
+COMMIT;
+
+NOTIFY pgrst, 'reload schema';
+
+
+-- #############################################################################
+-- ### 24-attendance-integrity.sql
+-- #############################################################################
+
+-- =============================================================================
+-- MIGRASI 24 — INTEGRITAS PRESENSI SISI SERVER (GPS, WAKTU & FOTO)
+-- Proyek: Sistem Presensi, HRIS, Payroll & Invoice — PT Sinar Bunga Emas (DEMO)
+--
+-- Memastikan server PostgreSQL memvalidasi dan menghitung nilai presensi mandiri
+-- karyawan (tanggal WIB, jadwal aktif, bebas cuti/izin, jarak geofence Haversine,
+-- clock_in_time/clock_out_time server, late_minutes, work_minutes, serta foto)
+-- sehingga payload REST API yang dimodifikasi klien tidak dapat memalsukan absensi.
+--
+-- Aman dijalankan berulang (idempoten).
+-- =============================================================================
+
+BEGIN;
+
+CREATE OR REPLACE FUNCTION public.guard_attendance_columns()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_now_wib         timestamp;
+  v_today_wib       date;
+  v_now_time        time;
+  v_emp_active      boolean;
+  v_emp_exempt      boolean;
+  v_emp_division_id varchar(36);
+  v_sched_shift     varchar(16);
+  v_loc             record;
+  v_dist_m          double precision;
+  v_tpl_start       time;
+  v_tpl_end         time;
+  v_tpl_tol         integer;
+  v_rule_start      time;
+  v_rule_late_in    integer;
+  v_eff_start       time;
+  v_late_tol        integer;
+  v_in_min          integer;
+  v_start_min       integer;
+  v_out_min         integer;
+  v_delta_min       integer;
+  v_work_min        integer;
+  v_photo           text;
+BEGIN
+  IF auth.uid() IS NULL OR COALESCE(auth.jwt() ->> 'role', '') = 'service_role' THEN
+    RETURN NEW;
+  END IF;
+
+  IF public.is_admin() THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'UPDATE' AND NEW.employee_uid IS DISTINCT FROM OLD.employee_uid THEN
+    RAISE EXCEPTION 'Kepemilikan data presensi tidak boleh dipindahkan.'
+      USING ERRCODE = '42501';
+  END IF;
+  IF public.is_supervisor_of(NEW.employee_uid) THEN
+    RETURN NEW;
+  END IF;
+
+  IF NOT public.is_verified_user() THEN
+    RAISE EXCEPTION 'Verifikasi email akun Anda terlebih dahulu.'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NEW.employee_uid IS DISTINCT FROM auth.uid()::text THEN
+    RAISE EXCEPTION 'Anda hanya dapat mencatat presensi untuk akun sendiri.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  SELECT is_active, attendance_exempt, division_id
+    INTO v_emp_active, v_emp_exempt, v_emp_division_id
+    FROM public.employees
+   WHERE uid = NEW.employee_uid;
+
+  IF NOT FOUND OR v_emp_active IS NOT TRUE THEN
+    RAISE EXCEPTION 'Akun karyawan tidak ditemukan atau sedang nonaktif.'
+      USING ERRCODE = '42501';
+  END IF;
+  IF v_emp_exempt IS TRUE THEN
+    RAISE EXCEPTION 'Akun berstatus bebas presensi tidak memerlukan absensi.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  v_now_wib := (now() AT TIME ZONE 'UTC') + INTERVAL '7 hours';
+  v_today_wib := v_now_wib::date;
+  v_now_time := date_trunc('second', v_now_wib)::time;
+
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.attendance_date IS DISTINCT FROM v_today_wib THEN
+      RAISE EXCEPTION 'Tanggal presensi harus tanggal hari ini (WIB).'
+        USING ERRCODE = '42501';
+    END IF;
+
+    IF EXISTS (
+      SELECT 1
+        FROM public.leave_requests l
+       WHERE l.employee_uid = NEW.employee_uid
+         AND l.status = 'Disetujui'
+         AND v_today_wib BETWEEN l.start_date AND l.end_date
+    ) THEN
+      RAISE EXCEPTION 'Anda sedang menjalani izin/cuti disetujui pada tanggal ini.'
+        USING ERRCODE = '42501';
+    END IF;
+
+    SELECT s.shift_code
+      INTO v_sched_shift
+      FROM public.schedules s
+     WHERE s.employee_uid = NEW.employee_uid
+       AND s.schedule_date = v_today_wib
+     LIMIT 1;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Anda belum memiliki jadwal masuk kerja hari ini.'
+        USING ERRCODE = '42501';
+    END IF;
+    NEW.shift_code := v_sched_shift;
+
+    v_photo := btrim(COALESCE(NEW.clock_in_photo_url, ''));
+    IF v_photo <> '' AND NOT (
+      (
+        split_part(v_photo, '/', 1) = 'attendance'
+        AND split_part(v_photo, '/', 2) = NEW.employee_uid
+        AND split_part(v_photo, '/', 3) ~ '^[A-Za-z0-9._-]{1,160}$'
+        AND split_part(v_photo, '/', 4) = ''
+      )
+      OR v_photo ~* '^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$'
+    ) THEN
+      RAISE EXCEPTION 'Format foto presensi tidak diizinkan.'
+        USING ERRCODE = '22023';
+    END IF;
+
+    IF NEW.clock_in_lat IS NULL OR NEW.clock_in_lng IS NULL
+       OR NEW.clock_in_lat < -90 OR NEW.clock_in_lat > 90
+       OR NEW.clock_in_lng < -180 OR NEW.clock_in_lng > 180
+    THEN
+      RAISE EXCEPTION 'Koordinat GPS absen masuk tidak valid.'
+        USING ERRCODE = '22023';
+    END IF;
+
+    SELECT l.lat, l.lng, l.radius_meters, l.enforce_radius
+      INTO v_loc
+      FROM public.attendance_locations l
+     WHERE l.is_active = TRUE
+     ORDER BY l.updated_at DESC, l.id ASC
+     LIMIT 1;
+
+    IF FOUND THEN
+      v_dist_m := 6371000.0 * 2.0 * asin(least(1.0::double precision, sqrt(
+        power(sin(radians((NEW.clock_in_lat::double precision - v_loc.lat::double precision) / 2.0)), 2)
+        + cos(radians(v_loc.lat::double precision))
+        * cos(radians(NEW.clock_in_lat::double precision))
+        * power(sin(radians((NEW.clock_in_lng::double precision - v_loc.lng::double precision) / 2.0)), 2)
+      )));
+      IF v_loc.enforce_radius IS TRUE THEN
+        IF (NEW.clock_in_lat = 0 AND NEW.clock_in_lng = 0)
+           OR round(v_dist_m) > v_loc.radius_meters
+        THEN
+          RAISE EXCEPTION 'Lokasi absen masuk berada di luar radius (% m > maks % m).',
+            round(v_dist_m)::int, v_loc.radius_meters
+            USING ERRCODE = '42501';
+        END IF;
+      END IF;
+      NEW.clock_in_distance_meters := round(v_dist_m)::numeric(10, 2);
+    ELSE
+      NEW.clock_in_distance_meters := 0;
+    END IF;
+
+    NEW.clock_in_time := v_now_time;
+
+    SELECT st.start_time, st.end_time, st.tolerance_minutes
+      INTO v_tpl_start, v_tpl_end, v_tpl_tol
+      FROM public.shift_templates st
+     WHERE st.code = NEW.shift_code;
+
+    SELECT r.custom_start_time, r.late_in_minutes
+      INTO v_rule_start, v_rule_late_in
+      FROM public.division_shift_rules r
+     WHERE r.division_id = v_emp_division_id
+       AND r.shift_code = NEW.shift_code
+     LIMIT 1;
+
+    v_eff_start := COALESCE(v_rule_start, v_tpl_start, TIME '08:00');
+    v_late_tol := greatest(0, COALESCE(v_rule_late_in, v_tpl_tol, 15));
+
+    v_in_min := floor(extract(epoch FROM NEW.clock_in_time) / 60)::int;
+    v_start_min := floor(extract(epoch FROM v_eff_start) / 60)::int;
+    v_delta_min := v_in_min - v_start_min;
+    WHILE v_delta_min > 720 LOOP v_delta_min := v_delta_min - 1440; END LOOP;
+    WHILE v_delta_min < -720 LOOP v_delta_min := v_delta_min + 1440; END LOOP;
+
+    NEW.late_minutes := CASE WHEN v_delta_min <= v_late_tol THEN 0 ELSE v_delta_min END;
+    NEW.status := CASE WHEN NEW.late_minutes > 0 THEN 'Terlambat' ELSE 'Tepat Waktu' END;
+    NEW.clock_out_time := NULL;
+    NEW.clock_out_photo_verified := FALSE;
+    NEW.clock_out_photo_url := '';
+    NEW.clock_out_lat := NULL;
+    NEW.clock_out_lng := NULL;
+    NEW.clock_out_address := '';
+    NEW.work_minutes := 0;
+    NEW.admin_validation_status := 'Menunggu';
+    NEW.admin_validation_notes := '';
+    NEW.validated_by := '';
+    NEW.validated_at := NULL;
+    RETURN NEW;
+  END IF;
+
+  IF NEW.id IS DISTINCT FROM OLD.id
+     OR NEW.employee_uid IS DISTINCT FROM OLD.employee_uid
+     OR NEW.attendance_date IS DISTINCT FROM OLD.attendance_date
+     OR NEW.shift_code IS DISTINCT FROM OLD.shift_code
+     OR NEW.supervisor_uid IS DISTINCT FROM OLD.supervisor_uid
+     OR NEW.clock_in_time IS DISTINCT FROM OLD.clock_in_time
+     OR NEW.clock_in_photo_verified IS DISTINCT FROM OLD.clock_in_photo_verified
+     OR NEW.clock_in_photo_url IS DISTINCT FROM OLD.clock_in_photo_url
+     OR NEW.clock_in_lat IS DISTINCT FROM OLD.clock_in_lat
+     OR NEW.clock_in_lng IS DISTINCT FROM OLD.clock_in_lng
+     OR NEW.clock_in_address IS DISTINCT FROM OLD.clock_in_address
+     OR NEW.clock_in_distance_meters IS DISTINCT FROM OLD.clock_in_distance_meters
+     OR NEW.late_minutes IS DISTINCT FROM OLD.late_minutes
+     OR NEW.admin_validation_status IS DISTINCT FROM OLD.admin_validation_status
+     OR NEW.admin_validation_notes IS DISTINCT FROM OLD.admin_validation_notes
+     OR NEW.validated_by IS DISTINCT FROM OLD.validated_by
+     OR NEW.validated_at IS DISTINCT FROM OLD.validated_at
+  THEN
+    RAISE EXCEPTION 'Karyawan tidak diizinkan mengubah jam masuk, foto masuk, keterlambatan, atau hasil validasi presensi.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF OLD.clock_out_time IS NOT NULL THEN
+    RAISE EXCEPTION 'Absen pulang sudah tercatat dan tidak dapat diubah lagi.'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NEW.clock_out_time IS NULL THEN
+    RAISE EXCEPTION 'Pembaruan presensi hanya diperbolehkan untuk mencatat absen pulang.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+      FROM public.leave_requests l
+     WHERE l.employee_uid = OLD.employee_uid
+       AND l.status = 'Disetujui'
+       AND OLD.attendance_date BETWEEN l.start_date AND l.end_date
+  ) THEN
+    RAISE EXCEPTION 'Anda sedang menjalani izin/cuti disetujui pada tanggal sesi ini.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  v_photo := btrim(COALESCE(NEW.clock_out_photo_url, ''));
+  IF v_photo <> '' AND NOT (
+    (
+      split_part(v_photo, '/', 1) = 'attendance'
+      AND split_part(v_photo, '/', 2) = OLD.employee_uid
+      AND split_part(v_photo, '/', 3) ~ '^[A-Za-z0-9._-]{1,160}$'
+      AND split_part(v_photo, '/', 4) = ''
+    )
+    OR v_photo ~* '^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$'
+  ) THEN
+    RAISE EXCEPTION 'Format foto absen pulang tidak diizinkan.'
+      USING ERRCODE = '22023';
+  END IF;
+
+  SELECT l.lat, l.lng, l.radius_meters, l.enforce_radius
+    INTO v_loc
+    FROM public.attendance_locations l
+   WHERE l.is_active = TRUE
+   ORDER BY l.updated_at DESC, l.id ASC
+   LIMIT 1;
+
+  IF FOUND AND v_loc.enforce_radius IS TRUE THEN
+    IF NEW.clock_out_lat IS NULL OR NEW.clock_out_lng IS NULL
+       OR NEW.clock_out_lat < -90 OR NEW.clock_out_lat > 90
+       OR NEW.clock_out_lng < -180 OR NEW.clock_out_lng > 180
+       OR (NEW.clock_out_lat = 0 AND NEW.clock_out_lng = 0)
+    THEN
+      RAISE EXCEPTION 'Koordinat GPS absen pulang tidak valid.'
+        USING ERRCODE = '22023';
+    END IF;
+    v_dist_m := 6371000.0 * 2.0 * asin(least(1.0::double precision, sqrt(
+      power(sin(radians((NEW.clock_out_lat::double precision - v_loc.lat::double precision) / 2.0)), 2)
+      + cos(radians(v_loc.lat::double precision))
+      * cos(radians(NEW.clock_out_lat::double precision))
+      * power(sin(radians((NEW.clock_out_lng::double precision - v_loc.lng::double precision) / 2.0)), 2)
+    )));
+    IF round(v_dist_m) > v_loc.radius_meters THEN
+      RAISE EXCEPTION 'Lokasi absen pulang berada di luar radius (% m > maks % m).',
+        round(v_dist_m)::int, v_loc.radius_meters
+        USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  NEW.clock_out_time := v_now_time;
+
+  SELECT st.start_time, st.end_time
+    INTO v_tpl_start, v_tpl_end
+    FROM public.shift_templates st
+   WHERE st.code = OLD.shift_code;
+
+  v_in_min := floor(extract(epoch FROM OLD.clock_in_time) / 60)::int;
+  v_out_min := floor(extract(epoch FROM NEW.clock_out_time) / 60)::int;
+  IF v_out_min < v_in_min THEN
+    v_out_min := v_out_min + 1440;
+  END IF;
+  v_work_min := v_out_min - v_in_min;
+  IF (upper(OLD.shift_code) = 'SECURITY24' OR (v_tpl_start IS NOT NULL AND v_tpl_start = v_tpl_end))
+     AND v_work_min <= 180
+  THEN
+    v_work_min := v_work_min + 1440;
+  END IF;
+
+  NEW.work_minutes := least(1440, greatest(0, v_work_min));
+  NEW.status := CASE WHEN OLD.late_minutes > 0 THEN 'Terlambat' ELSE 'Selesai' END;
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_guard_attendance_columns ON public.attendance_records;
+CREATE TRIGGER trg_guard_attendance_columns
+  BEFORE INSERT OR UPDATE ON public.attendance_records
+  FOR EACH ROW EXECUTE FUNCTION public.guard_attendance_columns();
+
+COMMIT;
+
+NOTIFY pgrst, 'reload schema';
 
 
 -- Selesai. Muat ulang cache skema agar PostgREST langsung mengenal tabel baru:

@@ -13,7 +13,6 @@ interface JwtPayload {
   email?: string;
   exp?: number;
   email_verified?: boolean;
-  user_metadata?: { email_verified?: boolean };
 }
 
 const VALID_KEY_PATTERN =
@@ -212,14 +211,12 @@ async function verifyViaSupabaseAuthApi(token: string, env: Env): Promise<JwtPay
     id?: string;
     email?: string;
     email_confirmed_at?: string | null;
-    user_metadata?: { email_verified?: boolean };
   };
   if (!user.id) return null;
   return {
     sub: user.id,
     email: user.email,
-    email_verified: Boolean(user.email_confirmed_at) || user.user_metadata?.email_verified === true,
-    user_metadata: user.user_metadata,
+    email_verified: Boolean(user.email_confirmed_at),
   };
 }
 
@@ -366,7 +363,7 @@ export default {
       return json({ error: 'Token tidak valid atau sudah kedaluwarsa.' }, 401, cors);
     }
 
-    const isVerified = payload.email_verified === true || payload.user_metadata?.email_verified === true;
+    const isVerified = payload.email_verified === true;
     if (!isVerified) {
       return json({ error: 'Verifikasi email akun Anda terlebih dahulu.' }, 403, cors);
     }

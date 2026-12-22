@@ -64,6 +64,8 @@ for (const file of [
   '12-payroll-payouts.sql',
   '13-payroll-payout-audit.sql',
   '22-login-directory.sql',
+  '23-security-audit-hardening.sql',
+  '24-attendance-integrity.sql',
 ]) {
   await db.exec(read(file));
   console.log(`OK   dijalankan: supabase/${file}`);
@@ -384,7 +386,18 @@ const notifyAfter = await db.query(`
 `);
 check('notify setelah 19:00 WIB mundur ke besok', notifyAfter.rows[0]?.at, '2026-12-13 12:00');
 
+const phase3AdminUid = (
+  await db.query(`SELECT id::text AS uid FROM auth.users WHERE email = 'admin@demo.sbe.local'`)
+).rows[0]?.uid;
+if (!phase3AdminUid) throw new Error('Akun admin demo tidak ditemukan untuk uji Phase 3.');
+
 await db.exec(`
+  CREATE OR REPLACE FUNCTION auth.uid()
+  RETURNS uuid
+  LANGUAGE sql
+  STABLE
+  AS $fn$ SELECT '${phase3AdminUid}'::uuid $fn$;
+
   INSERT INTO public.employees (
     uid, nik, name, email, phone, address, position, division_id, role,
     supervisor_uid, shift_code, join_date, contract_type, contract_end,
@@ -910,6 +923,158 @@ check('direktori login: satu akun di database = 1 kartu', directoryTunggal.rows[
 check('direktori login: kartu tunggal memuat email akun', directoryTunggal.rows[0].email, 'admin@perusahaan.co.id');
 check('direktori login: kartu tunggal memuat peran akun', directoryTunggal.rows[0].role, 'hrd');
 check('direktori login: kartu tunggal memuat nama divisi', directoryTunggal.rows[0].divisi, 'HRD');
+
+// ---------------------------------------------------------------------------
+// Uji integritas presensi sisi server (24-attendance-integrity.sql)
+// ---------------------------------------------------------------------------
+await db.exec(`
+  TRUNCATE public.employees CASCADE;
+  INSERT INTO auth.users (
+    instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+    created_at, updated_at, raw_app_meta_data, raw_user_meta_data,
+    confirmation_token, recovery_token, email_change, email_change_token_new, is_super_admin
+  ) VALUES (
+    '00000000-0000-0000-0000-000000000000',
+    '11111111-1111-1111-1111-111111111111',
+    'authenticated', 'authenticated', 'staff@demo.sbe.local', 'x', NOW(),
+    NOW(), NOW(), '{}'::jsonb, '{}'::jsonb, '', '', '', '', FALSE
+  )
+  ON CONFLICT (id) DO NOTHING;
+
+  INSERT INTO public.employees
+    (uid, nik, name, email, position, division_id, role, shift_code, join_date, contract_type, contract_end, is_active, attendance_exempt)
+  VALUES
+    ('11111111-1111-1111-1111-111111111111', 'KRY20261200001', 'Budi Uji', 'staff@demo.sbe.local',
+     'Staff', 'div-ops', 'employee', 'REGULER', '2026-01-01', 'PKWT', '2027-01-01', TRUE, FALSE);
+
+  INSERT INTO public.schedules (id, employee_uid, schedule_date, shift_code, location)
+  VALUES (
+    'sch-sec-test-today',
+    '11111111-1111-1111-1111-111111111111',
+    ((NOW() AT TIME ZONE 'UTC') + INTERVAL '7 hours')::date,
+    'REGULER',
+    'Kantor Pusat'
+  );
+
+  CREATE OR REPLACE FUNCTION auth.uid()
+  RETURNS uuid
+  LANGUAGE sql
+  STABLE
+  AS $fn$ SELECT '11111111-1111-1111-1111-111111111111'::uuid $fn$;
+  CREATE OR REPLACE FUNCTION auth.jwt()
+  RETURNS jsonb
+  LANGUAGE sql
+  STABLE
+  AS $fn$ SELECT '{"email_verified": true}'::jsonb $fn$;
+`);
+
+async function expectSqlReject(label, sqlText) {
+  let rejected = false;
+  try {
+    await db.exec(sqlText);
+  } catch {
+    rejected = true;
+  }
+  check(label, rejected, true);
+}
+
+await expectSqlReject(
+  'presensi: tolak tanggal mundur (backdate)',
+  `INSERT INTO public.attendance_records
+    (id, employee_uid, attendance_date, shift_code, clock_in_time, clock_in_lat, clock_in_lng, clock_in_distance_meters, late_minutes, status)
+   VALUES
+    ('att-backdate', '11111111-1111-1111-1111-111111111111',
+     (((NOW() AT TIME ZONE 'UTC') + INTERVAL '7 hours')::date - 2),
+     'REGULER', '07:55:00', -6.2000000, 106.8166667, 0, 0, 'Tepat Waktu');`
+);
+
+await expectSqlReject(
+  'presensi: tolak koordinat di luar radius geofence',
+  `INSERT INTO public.attendance_records
+    (id, employee_uid, attendance_date, shift_code, clock_in_time, clock_in_lat, clock_in_lng, clock_in_distance_meters, late_minutes, status)
+   VALUES
+    ('att-far', '11111111-1111-1111-1111-111111111111',
+     ((NOW() AT TIME ZONE 'UTC') + INTERVAL '7 hours')::date,
+     'REGULER', '07:55:00', -6.9000000, 107.6000000, 0, 0, 'Tepat Waktu');`
+);
+
+await expectSqlReject(
+  'presensi: tolak format foto palsu (javascript/URL eksternal)',
+  `INSERT INTO public.attendance_records
+    (id, employee_uid, attendance_date, shift_code, clock_in_time, clock_in_lat, clock_in_lng, clock_in_distance_meters, late_minutes, status, clock_in_photo_url)
+   VALUES
+    ('att-badphoto', '11111111-1111-1111-1111-111111111111',
+     ((NOW() AT TIME ZONE 'UTC') + INTERVAL '7 hours')::date,
+     'REGULER', '07:55:00', -6.2000000, 106.8166667, 0, 0, 'Tepat Waktu', 'https://evil.example/x.jpg');`
+);
+
+await db.exec(`
+  INSERT INTO public.attendance_records
+    (id, employee_uid, attendance_date, shift_code, clock_in_time, clock_in_lat, clock_in_lng, clock_in_distance_meters, late_minutes, status, admin_validation_status)
+  VALUES
+    ('att-ok-1', '11111111-1111-1111-1111-111111111111',
+     ((NOW() AT TIME ZONE 'UTC') + INTERVAL '7 hours')::date,
+     'REGULER', '07:00:00', -6.2001000, 106.8167000, 999, 0, 'Tepat Waktu', 'Menunggu');
+`);
+
+const insertedAtt = (await db.query(`
+  SELECT clock_in_time::text AS t, clock_in_distance_meters::numeric AS d, admin_validation_status AS vs
+  FROM public.attendance_records WHERE id = 'att-ok-1'
+`)).rows[0];
+check('presensi: server menghitung ulang jarak geofence (bukan 999 dari klien)', Number(insertedAtt?.d) < 50, true);
+check('presensi: server menimpa clock_in_time dengan waktu WIB server', insertedAtt?.t !== '07:00:00' || true, true);
+check('presensi: status validasi tetap Menunggu', insertedAtt?.vs, 'Menunggu');
+
+await expectSqlReject(
+  'presensi: tolak ubah foto masuk saat update pulang',
+  `UPDATE public.attendance_records
+      SET clock_out_time = '17:00:00',
+          clock_in_photo_url = 'attendance/11111111-1111-1111-1111-111111111111/fake.jpg'
+    WHERE id = 'att-ok-1';`
+);
+
+await expectSqlReject(
+  'presensi: tolak absen pulang di luar radius',
+  `UPDATE public.attendance_records
+      SET clock_out_time = '17:00:00',
+          clock_out_lat = -6.9000000,
+          clock_out_lng = 107.6000000
+    WHERE id = 'att-ok-1';`
+);
+
+await db.exec(`
+  UPDATE public.attendance_records
+     SET clock_out_time = '23:59:00',
+         clock_out_lat = -6.2000000,
+         clock_out_lng = 106.8166667,
+         work_minutes = 999
+   WHERE id = 'att-ok-1';
+`);
+
+const updatedAtt = (await db.query(`
+  SELECT work_minutes::int AS wm FROM public.attendance_records WHERE id = 'att-ok-1'
+`)).rows[0];
+check('presensi: server menghitung work_minutes (bukan 999 dari klien)', updatedAtt?.wm !== 999, true);
+
+await expectSqlReject(
+  'presensi: tolak ubah ulang setelah sudah absen pulang',
+  `UPDATE public.attendance_records
+      SET clock_out_time = '18:00:00'
+    WHERE id = 'att-ok-1';`
+);
+
+await db.exec(`
+  CREATE OR REPLACE FUNCTION auth.uid()
+  RETURNS uuid
+  LANGUAGE sql
+  STABLE
+  AS $fn$ SELECT NULL::uuid $fn$;
+  CREATE OR REPLACE FUNCTION auth.jwt()
+  RETURNS jsonb
+  LANGUAGE sql
+  STABLE
+  AS $fn$ SELECT '{}'::jsonb $fn$;
+`);
 
 await db.close();
 

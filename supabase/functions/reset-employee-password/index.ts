@@ -1,6 +1,6 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { assertAdminCaller, getAdminClient, HttpError } from '../_shared/auth.ts';
-import { corsHeaders, jsonResponse } from '../_shared/cors.ts';
+import { handleCorsPreflight, jsonResponse } from '../_shared/cors.ts';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -34,10 +34,10 @@ function resolveResetBaseOrigin(redirectTo?: string): string {
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+    return handleCorsPreflight(req);
   }
   if (req.method !== 'POST') {
-    return jsonResponse({ error: 'Method tidak diizinkan.' }, 405);
+    return jsonResponse({ error: 'Method tidak diizinkan.' }, 405, req);
   }
 
   try {
@@ -49,12 +49,12 @@ Deno.serve(async (req) => {
     const redirectToRaw = typeof body.redirectTo === 'string' ? body.redirectTo.trim() : '';
 
     if (!UUID_PATTERN.test(uid)) {
-      return jsonResponse({ error: 'uid karyawan tidak valid.' }, 400);
+      return jsonResponse({ error: 'uid karyawan tidak valid.' }, 400, req);
     }
 
     const { data: userData, error: userErr } = await adminClient.auth.admin.getUserById(uid);
     if (userErr || !userData?.user?.email) {
-      return jsonResponse({ error: 'Akun autentikasi atau email karyawan tidak ditemukan.' }, 404);
+      return jsonResponse({ error: 'Akun autentikasi atau email karyawan tidak ditemukan.' }, 404, req);
     }
 
     const { data: targetEmp } = await adminClient
@@ -105,7 +105,8 @@ Deno.serve(async (req) => {
       } else if (!emailSent) {
         return jsonResponse(
           { error: linkErr?.message || emailError || 'Gagal membuat tautan reset kata sandi.' },
-          400
+          400,
+          req
         );
       }
     } else if (!emailSent) {
@@ -115,7 +116,8 @@ Deno.serve(async (req) => {
             emailError ||
             'Reset kata sandi akun HRD hanya dikirim melalui email resmi. Periksa pengaturan SMTP Supabase.',
         },
-        400
+        400,
+        req
       );
     }
 
@@ -127,13 +129,14 @@ Deno.serve(async (req) => {
         emailError: emailError || undefined,
         recoveryLink: recoveryLink || undefined,
       },
-      200
+      200,
+      req
     );
   } catch (err) {
     if (err instanceof HttpError) {
-      return jsonResponse({ error: err.message }, err.status);
+      return jsonResponse({ error: err.message }, err.status, req);
     }
     console.error('reset-employee-password error:', err);
-    return jsonResponse({ error: 'Terjadi kesalahan internal server.' }, 500);
+    return jsonResponse({ error: 'Terjadi kesalahan internal server.' }, 500, req);
   }
 });

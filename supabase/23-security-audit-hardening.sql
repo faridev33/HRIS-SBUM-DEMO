@@ -110,6 +110,9 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
+  IF auth.uid() IS NULL OR COALESCE(auth.jwt() ->> 'role', '') = 'service_role' THEN
+    RETURN NEW;
+  END IF;
   IF public.is_admin() THEN
     RETURN NEW;
   END IF;
@@ -164,6 +167,9 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
+  IF auth.uid() IS NULL OR COALESCE(auth.jwt() ->> 'role', '') = 'service_role' THEN
+    RETURN NEW;
+  END IF;
   IF public.is_admin() THEN
     RETURN NEW;
   END IF;
@@ -251,6 +257,9 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
+  IF auth.uid() IS NULL OR COALESCE(auth.jwt() ->> 'role', '') = 'service_role' THEN
+    RETURN NEW;
+  END IF;
   IF public.is_admin() THEN
     RETURN NEW;
   END IF;
@@ -295,6 +304,9 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
+  IF auth.uid() IS NULL OR COALESCE(auth.jwt() ->> 'role', '') = 'service_role' THEN
+    RETURN NEW;
+  END IF;
   IF public.is_admin() OR public.is_supervisor_of(NEW.employee_uid) THEN
     RETURN NEW;
   END IF;
@@ -364,6 +376,9 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
+  IF auth.uid() IS NULL OR COALESCE(auth.jwt() ->> 'role', '') = 'service_role' THEN
+    RETURN NEW;
+  END IF;
   IF public.is_admin() OR public.is_supervisor_of(NEW.employee_uid) THEN
     RETURN NEW;
   END IF;
@@ -422,6 +437,9 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
+  IF auth.uid() IS NULL OR COALESCE(auth.jwt() ->> 'role', '') = 'service_role' THEN
+    RETURN NEW;
+  END IF;
   IF public.is_admin() OR public.is_supervisor_of(NEW.assigned_to_uid) THEN
     RETURN NEW;
   END IF;

@@ -16,12 +16,7 @@
  *    - sanitasi string otomatis (hapus JWT, email, pola NIK/KTP 16 digit)
  */
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-
-const corsHeaders: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-};
+import { getCorsHeaders, handleCorsPreflight, jsonResponse } from '../_shared/cors.ts';
 
 const ALL_EVENTS = new Set([
   'session_boot',
@@ -121,22 +116,17 @@ function sanitizePayload(raw: unknown): Record<string, unknown> {
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+    return handleCorsPreflight(req);
   }
   if (req.method !== 'POST') {
-    return new Response(JSON.stringify({ error: 'Method not allowed' }), {
-      status: 405,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+    return jsonResponse({ error: 'Method not allowed' }, 405, req);
   }
 
+  const corsHeaders = getCorsHeaders(req);
   const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
   const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
   if (!supabaseUrl || !serviceKey) {
-    return new Response(JSON.stringify({ error: 'Server misconfigured' }), {
-      status: 500,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+    return jsonResponse({ error: 'Server misconfigured' }, 500, req);
   }
 
   const admin = createClient(supabaseUrl, serviceKey, {

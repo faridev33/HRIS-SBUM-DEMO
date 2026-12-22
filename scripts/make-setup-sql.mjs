@@ -38,6 +38,8 @@ const ORDER = [
   '18-contract-signed-scan.sql',
   '19-contract-scan-review.sql',
   '22-login-directory.sql',
+  '23-security-audit-hardening.sql',
+  '24-attendance-integrity.sql',
 ];
 
 const missing = ORDER.filter((file) => !fs.existsSync(path.join(dir, file)));

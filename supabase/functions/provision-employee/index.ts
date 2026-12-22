@@ -1,5 +1,5 @@
 import { assertAdminOrSupervisorCaller, getAdminClient, HttpError } from '../_shared/auth.ts';
-import { corsHeaders, jsonResponse } from '../_shared/cors.ts';
+import { handleCorsPreflight, jsonResponse } from '../_shared/cors.ts';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -28,10 +28,10 @@ function asNonNegNumber(val: unknown, max: number, fallback = 0): number {
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+    return handleCorsPreflight(req);
   }
   if (req.method !== 'POST') {
-    return jsonResponse({ error: 'Method tidak diizinkan.' }, 405);
+    return jsonResponse({ error: 'Method tidak diizinkan.' }, 405, req);
   }
 
   try {
@@ -44,13 +44,13 @@ Deno.serve(async (req) => {
     const displayName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
 
     if (!EMAIL_PATTERN.test(email) || email.length > 120) {
-      return jsonResponse({ error: 'Format email tidak valid.' }, 400);
+      return jsonResponse({ error: 'Format email tidak valid.' }, 400, req);
     }
     if (password.length < 8 || password.length > 128) {
-      return jsonResponse({ error: 'Kata sandi awal harus 8–128 karakter.' }, 400);
+      return jsonResponse({ error: 'Kata sandi awal harus 8–128 karakter.' }, 400, req);
     }
     if (displayName.length < 2 || displayName.length > 100) {
-      return jsonResponse({ error: 'Nama karyawan harus 2–100 karakter.' }, 400);
+      return jsonResponse({ error: 'Nama karyawan harus 2–100 karakter.' }, 400, req);
     }
 
     const rawEmp =
@@ -71,7 +71,7 @@ Deno.serve(async (req) => {
     if (rawEmp) {
       const requestedRole = asTrimmedString(rawEmp.role, 16) || 'employee';
       if (requestedRole !== 'hrd' && requestedRole !== 'supervisor' && requestedRole !== 'employee') {
-        return jsonResponse({ error: 'Peran akun tidak valid.' }, 400);
+        return jsonResponse({ error: 'Peran akun tidak valid.' }, 400, req);
       }
       targetRole = requestedRole;
 
@@ -80,11 +80,12 @@ Deno.serve(async (req) => {
         if (targetRole !== 'employee') {
           return jsonResponse(
             { error: 'Supervisor hanya dapat menambahkan akun dengan peran Karyawan.' },
-            403
+            403,
+            req
           );
         }
         if (!caller.divisionId) {
-          return jsonResponse({ error: 'Divisi supervisor tidak ditemukan.' }, 400);
+          return jsonResponse({ error: 'Divisi supervisor tidak ditemukan.' }, 400, req);
         }
         const { data: supDiv } = await adminClient
           .from('divisions')
@@ -92,7 +93,7 @@ Deno.serve(async (req) => {
           .eq('id', caller.divisionId)
           .maybeSingle();
         if (!supDiv) {
-          return jsonResponse({ error: 'Divisi supervisor belum terdaftar di database.' }, 400);
+          return jsonResponse({ error: 'Divisi supervisor belum terdaftar di database.' }, 400, req);
         }
         if (
           requestedDivision &&
@@ -101,7 +102,8 @@ Deno.serve(async (req) => {
         ) {
           return jsonResponse(
             { error: `Supervisor hanya dapat menambahkan anggota pada divisi ${supDiv.name}.` },
-            403
+            403,
+            req
           );
         }
         resolvedDivisionId = String(supDiv.id);
@@ -109,7 +111,7 @@ Deno.serve(async (req) => {
         targetSupervisorUid = caller.uid;
       } else {
         if (!requestedDivision) {
-          return jsonResponse({ error: 'Divisi wajib dipilih.' }, 400);
+          return jsonResponse({ error: 'Divisi wajib dipilih.' }, 400, req);
         }
         const { data: divs } = await adminClient.from('divisions').select('id, name');
         const matched = (divs ?? []).find(
@@ -118,12 +120,12 @@ Deno.serve(async (req) => {
             String(d.id) === requestedDivision
         );
         if (!matched) {
-          return jsonResponse({ error: `Divisi ${requestedDivision} tidak ditemukan.` }, 400);
+          return jsonResponse({ error: `Divisi ${requestedDivision} tidak ditemukan.` }, 400, req);
         }
         resolvedDivisionId = String(matched.id);
         resolvedDivisionName = String(matched.name);
         if (targetRole === 'hrd' && resolvedDivisionName !== 'HRD') {
-          return jsonResponse({ error: 'Role HRD hanya berlaku untuk divisi HRD.' }, 400);
+          return jsonResponse({ error: 'Role HRD hanya berlaku untuk divisi HRD.' }, 400, req);
         }
         const reqSupUid = asTrimmedString(rawEmp.supervisorUid, 128);
         targetSupervisorUid = targetRole === 'employee' && reqSupUid ? reqSupUid : null;
@@ -140,7 +142,7 @@ Deno.serve(async (req) => {
     if (error || !data.user) {
       const msg = error?.message ?? 'Gagal membuat akun karyawan.';
       const status = msg.toLowerCase().includes('already') ? 409 : 400;
-      return jsonResponse({ error: msg }, status);
+      return jsonResponse({ error: msg }, status, req);
     }
 
     const newUid = data.user.id;
@@ -162,7 +164,7 @@ Deno.serve(async (req) => {
         .like('nik', `${nikBase}%`);
       if (nikErr) {
         await adminClient.auth.admin.deleteUser(newUid).catch(() => undefined);
-        return jsonResponse({ error: `Gagal menghitung nomor induk: ${nikErr.message}` }, 500);
+        return jsonResponse({ error: `Gagal menghitung nomor induk: ${nikErr.message}` }, 500, req);
       }
       let lastNikSequence = 0;
       for (const row of nikRows ?? []) {
@@ -217,7 +219,8 @@ Deno.serve(async (req) => {
         await adminClient.auth.admin.deleteUser(newUid).catch(() => undefined);
         return jsonResponse(
           { error: `Gagal menyimpan data karyawan ke database: ${empInsertErr.message}` },
-          400
+          400,
+          req
         );
       }
 
@@ -261,7 +264,8 @@ Deno.serve(async (req) => {
           await adminClient.auth.admin.deleteUser(newUid).catch(() => undefined);
           return jsonResponse(
             { error: `Gagal menyimpan profil pribadi karyawan: ${profErr.message}` },
-            400
+            400,
+            req
           );
         }
       }
@@ -274,13 +278,14 @@ Deno.serve(async (req) => {
     // karyawan dapat login memakai kata sandi awal tanpa terblokir batas email Supabase.
     return jsonResponse(
       { uid: newUid, nik: resolvedNik || undefined, emailConfirmSent: true, dbProvisioned },
-      200
+      200,
+      req
     );
   } catch (err) {
     if (err instanceof HttpError) {
-      return jsonResponse({ error: err.message }, err.status);
+      return jsonResponse({ error: err.message }, err.status, req);
     }
     console.error('provision-employee error:', err);
-    return jsonResponse({ error: 'Terjadi kesalahan internal server.' }, 500);
+    return jsonResponse({ error: 'Terjadi kesalahan internal server.' }, 500, req);
   }
 });

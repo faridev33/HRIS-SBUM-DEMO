@@ -1,14 +1,14 @@
 import { assertAdminCaller, getAdminClient, HttpError } from '../_shared/auth.ts';
-import { corsHeaders, jsonResponse } from '../_shared/cors.ts';
+import { handleCorsPreflight, jsonResponse } from '../_shared/cors.ts';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+    return handleCorsPreflight(req);
   }
   if (req.method !== 'POST') {
-    return jsonResponse({ error: 'Method tidak diizinkan.' }, 405);
+    return jsonResponse({ error: 'Method tidak diizinkan.' }, 405, req);
   }
 
   try {
@@ -20,17 +20,17 @@ Deno.serve(async (req) => {
     const active = body.active === true;
 
     if (!UUID_PATTERN.test(uid)) {
-      return jsonResponse({ error: 'uid karyawan tidak valid.' }, 400);
+      return jsonResponse({ error: 'uid karyawan tidak valid.' }, 400, req);
     }
     if (uid === callerUid) {
-      return jsonResponse({ error: 'Akun Anda sendiri tidak bisa dinonaktifkan.' }, 400);
+      return jsonResponse({ error: 'Akun Anda sendiri tidak bisa dinonaktifkan.' }, 400, req);
     }
 
     const { error: authErr } = await adminClient.auth.admin.updateUserById(uid, {
       ban_duration: active ? 'none' : '876000h',
     });
     if (authErr) {
-      return jsonResponse({ error: authErr.message }, 400);
+      return jsonResponse({ error: authErr.message }, 400, req);
     }
 
     const { error: dbErr } = await adminClient
@@ -38,15 +38,15 @@ Deno.serve(async (req) => {
       .update({ is_active: active })
       .eq('uid', uid);
     if (dbErr) {
-      return jsonResponse({ error: dbErr.message }, 500);
+      return jsonResponse({ error: dbErr.message }, 500, req);
     }
 
-    return jsonResponse({ uid, active }, 200);
+    return jsonResponse({ uid, active }, 200, req);
   } catch (err) {
     if (err instanceof HttpError) {
-      return jsonResponse({ error: err.message }, err.status);
+      return jsonResponse({ error: err.message }, err.status, req);
     }
     console.error('set-employee-active error:', err);
-    return jsonResponse({ error: 'Terjadi kesalahan internal server.' }, 500);
+    return jsonResponse({ error: 'Terjadi kesalahan internal server.' }, 500, req);
   }
 });
