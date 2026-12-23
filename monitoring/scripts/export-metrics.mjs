@@ -60,7 +60,7 @@ function config() {
   const pick = (key, fallback = '') =>
     (process.env[key] || fileEnv[key] || fallback).trim().replace(/\/+$/, '');
   return {
-    supabaseUrl: pick('VITE_SUPABASE_URL', 'https://iabolqijqtqnzcvcwzlt.supabase.co'),
+    supabaseUrl: pick('VITE_SUPABASE_URL', 'https://ltlkfijzgcceirtgzqdf.supabase.co'),
     serviceKey: (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim(),
     timeoutMs: Number(process.env.SBM_PROBE_TIMEOUT_MS || 15000),
   };

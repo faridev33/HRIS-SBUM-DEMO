@@ -22,7 +22,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const MONITORING_DIR = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(MONITORING_DIR, '..');
-const ENV_PATH = path.join(REPO_ROOT, 'frontend', '.env');
+const ENV_PATH =
+  [path.join(REPO_ROOT, '.env'), path.join(REPO_ROOT, 'frontend', '.env')].find((p) =>
+    fs.existsSync(p)
+  ) || path.join(REPO_ROOT, '.env');
 
 function readEnv() {
   if (!fs.existsSync(ENV_PATH)) return {};
@@ -42,7 +45,7 @@ const env = readEnv();
 const SB = (process.env.VITE_SUPABASE_URL || env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
 const KEY = (process.env.VITE_SUPABASE_ANON_KEY || env.VITE_SUPABASE_ANON_KEY || '').trim();
 const R2 = (process.env.VITE_R2_GATEWAY_URL || env.VITE_R2_GATEWAY_URL || '').replace(/\/+$/, '');
-const SITE = 'https://fix-pt-sinar-bunga-mas.vercel.app';
+const SITE = (process.env.SBM_SITE_URL || 'https://hris-sbum-demo.vercel.app').replace(/\/+$/, '');
 
 const phase = (process.argv[2] || 'A').toUpperCase();
 const N = Math.max(1, Number(process.argv[3] || 50));

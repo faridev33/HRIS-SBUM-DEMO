@@ -63,15 +63,15 @@ function loadConfig() {
     (process.env[k] || fileEnv[k] || fallback).trim().replace(/\/+$/, '');
 
   return {
-    siteUrl: pick('SBM_SITE_URL', 'https://fix-pt-sinar-bunga-mas.vercel.app'),
-    supabaseUrl: pick('VITE_SUPABASE_URL', 'https://iabolqijqtqnzcvcwzlt.supabase.co'),
+    siteUrl: pick('SBM_SITE_URL', 'https://hris-sbum-demo.vercel.app'),
+    supabaseUrl: pick('VITE_SUPABASE_URL', 'https://ltlkfijzgcceirtgzqdf.supabase.co'),
     supabaseAnonKey: pick(
       'VITE_SUPABASE_ANON_KEY',
-      'sb_publishable_o9ZsLmFLDqfmvG1OODBaLg_ILqVzc01'
+      'sb_publishable_xQzMd_Q2CmFDgAHK8eXlgw_r9_d0jJI'
     ),
-    r2GatewayUrl: pick('VITE_R2_GATEWAY_URL', 'https://sbe-r2-gateway.faridev33.workers.dev'),
-    githubRepo: pick('SBM_GITHUB_REPO', 'SiddiqBayu23/Fix-PT-Sinar-Bunga-Mas'),
-    expectedVersion: pick('SBM_EXPECTED_VERSION', '1.0.0'),
+    r2GatewayUrl: pick('VITE_R2_GATEWAY_URL', 'https://sbe-r2-gateway-demo.faridev33.workers.dev'),
+    githubRepo: pick('SBM_GITHUB_REPO', 'faridev33/HRIS-SBUM-DEMO'),
+    expectedVersion: pick('SBM_EXPECTED_VERSION', '1.0.6'),
     timeoutMs: Number(process.env.SBM_PROBE_TIMEOUT_MS || 10000),
   };
 }
@@ -457,7 +457,7 @@ const checks = [
     };
   }),
 
-  ...['https://fix-pt-sinar-bunga-mas.vercel.app', 'https://fix-pt-sinar-bunga-mas-git-main-it-division.vercel.app', 'https://appassets.androidplatform.net'].map(
+  ...['https://hris-sbum-demo.vercel.app', 'https://hris-sbum-demo-git-main-faridev33.vercel.app', 'https://appassets.androidplatform.net'].map(
     (origin, idx) => {
       const ids = ['r2_cors_vercel_prod', 'r2_cors_vercel_preview', 'r2_cors_android_webview'];
       const labels = ['Vercel Production', 'Vercel Preview Wildcard', 'Android WebView'];

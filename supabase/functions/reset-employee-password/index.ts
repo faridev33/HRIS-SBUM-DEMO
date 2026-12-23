@@ -6,7 +6,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 
 function resolveResetBaseOrigin(redirectTo?: string): string {
   const defaultOrigin = (
-    Deno.env.get('APP_ORIGIN') ?? 'https://fix-pt-sinar-bunga-mas.vercel.app'
+    Deno.env.get('APP_ORIGIN') ?? 'https://hris-sbum-demo.vercel.app'
   ).replace(/\/+$/, '');
   const extraAllowed = (Deno.env.get('ALLOWED_ORIGINS') ?? '')
     .split(',')

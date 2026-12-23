@@ -55,15 +55,16 @@ jobs:
 
       - name: Probe sintetik 13 cek (append ke heartbeat.jsonl)
         env:
-          VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://iabolqijqtqnzcvcwzlt.supabase.co' }}
-          VITE_SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY || 'sb_publishable_o9ZsLmFLDqfmvG1OODBaLg_ILqVzc01' }}
-          VITE_R2_GATEWAY_URL: ${{ vars.R2_GATEWAY_URL || 'https://sbe-r2-gateway.faridev33.workers.dev' }}
+          SBM_SITE_URL: ${{ vars.SITE_URL || 'https://hris-sbum-demo.vercel.app' }}
+          VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://ltlkfijzgcceirtgzqdf.supabase.co' }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY || 'sb_publishable_xQzMd_Q2CmFDgAHK8eXlgw_r9_d0jJI' }}
+          VITE_R2_GATEWAY_URL: ${{ vars.R2_GATEWAY_URL || 'https://sbe-r2-gateway-demo.faridev33.workers.dev' }}
           SBM_GITHUB_REPO: ${{ github.repository }}
         run: node monitoring/scripts/probe.mjs --append
 
       - name: Ekspor metrik Prometheus (metrics.prom)
         env:
-          VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://iabolqijqtqnzcvcwzlt.supabase.co' }}
+          VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://ltlkfijzgcceirtgzqdf.supabase.co' }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
           if [ -z "${SUPABASE_SERVICE_ROLE_KEY:-}" ]; then
@@ -111,7 +112,7 @@ jobs:
       - name: Panggil Supabase monitoring-cron (09:30 WIB, Senin-Sabtu)
         env:
           MONITORING_CRON_SECRET: ${{ secrets.MONITORING_CRON_SECRET }}
-          SB_URL: ${{ vars.SUPABASE_URL || 'https://iabolqijqtqnzcvcwzlt.supabase.co' }}
+          SB_URL: ${{ vars.SUPABASE_URL || 'https://ltlkfijzgcceirtgzqdf.supabase.co' }}
           SCHEDULE: ${{ github.event.schedule }}
         run: |
           if [ "${SCHEDULE:-}" != "30 2 * * 1-6" ]; then
@@ -137,6 +138,7 @@ jobs:
           STAGE="$(mktemp -d)"
           cp monitoring/data/heartbeat.jsonl "$STAGE/"
           cp monitoring/data/metrics.prom "$STAGE/"
+          cp vercel.json "$STAGE/"
 
           # Clone terpisah: tidak pernah menyentuh worktree job, jadi tidak ada
           # risiko git clean menghapus berkas penting.
@@ -153,9 +155,10 @@ jobs:
 
           cd "$PUB"
           mkdir -p monitoring/data
+          cp "$STAGE/vercel.json" vercel.json
           cp "$STAGE/heartbeat.jsonl" monitoring/data/heartbeat.jsonl
           cp "$STAGE/metrics.prom" monitoring/data/metrics.prom
-          git add -f monitoring/data/heartbeat.jsonl monitoring/data/metrics.prom
+          git add -f vercel.json monitoring/data/heartbeat.jsonl monitoring/data/metrics.prom
 
           export GIT_AUTHOR_NAME="sbum-monitoring-bot" GIT_AUTHOR_EMAIL="bot@sinarbungamas.local"
           export GIT_COMMITTER_NAME="sbum-monitoring-bot" GIT_COMMITTER_EMAIL="bot@sinarbungamas.local"

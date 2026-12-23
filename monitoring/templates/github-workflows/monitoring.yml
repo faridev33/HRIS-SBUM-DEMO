@@ -34,14 +34,15 @@ jobs:
 
       - name: Jalankan Probe Sintetik Lapis 1
         env:
-          VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://iabolqijqtqnzcvcwzlt.supabase.co' }}
-          VITE_SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY || 'sb_publishable_o9ZsLmFLDqfmvG1OODBaLg_ILqVzc01' }}
-          VITE_R2_GATEWAY_URL: ${{ vars.R2_GATEWAY_URL || 'https://sbe-r2-gateway.faridev33.workers.dev' }}
+          SBM_SITE_URL: ${{ vars.SITE_URL || 'https://hris-sbum-demo.vercel.app' }}
+          VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://ltlkfijzgcceirtgzqdf.supabase.co' }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY || 'sb_publishable_xQzMd_Q2CmFDgAHK8eXlgw_r9_d0jJI' }}
+          VITE_R2_GATEWAY_URL: ${{ vars.R2_GATEWAY_URL || 'https://sbe-r2-gateway-demo.faridev33.workers.dev' }}
         run: node monitoring/scripts/probe.mjs --append
 
       - name: Ekspor metrik Prometheus untuk Grafana (metrics.prom)
         env:
-          VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://iabolqijqtqnzcvcwzlt.supabase.co' }}
+          VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://ltlkfijzgcceirtgzqdf.supabase.co' }}
           # Opsional: tanpa kunci ini, hanya metrik infra yang diekspor
           # (metrik HR dilewati dan snapshot tidak dikirim ke tabel monitoring_heartbeats).
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -65,7 +66,7 @@ jobs:
         if: ${{ github.event.schedule == '30 2 * * 1-6' && secrets.MONITORING_CRON_SECRET != '' }}
         env:
           MONITORING_CRON_SECRET: ${{ secrets.MONITORING_CRON_SECRET }}
-          SB_URL: ${{ vars.SUPABASE_URL || 'https://iabolqijqtqnzcvcwzlt.supabase.co' }}
+          SB_URL: ${{ vars.SUPABASE_URL || 'https://ltlkfijzgcceirtgzqdf.supabase.co' }}
         run: |
           curl -fsS -X POST "$SB_URL/functions/v1/monitoring-cron" \
             -H "x-cron-secret: $MONITORING_CRON_SECRET" \
