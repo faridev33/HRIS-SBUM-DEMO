@@ -53,3 +53,22 @@ verify_jwt = false
 # x-push-secret yang dicocokkan dengan secret PUSH_CRON_SECRET di dalam fungsi.
 [functions.send-push]
 verify_jwt = false
+
+# Modul e-Meterai: verifikasi JWT/signature dilakukan di dalam masing-masing fungsi.
+[functions.ematerai-create-qris]
+verify_jwt = false
+
+[functions.ematerai-midtrans-webhook]
+verify_jwt = false
+
+[functions.ematerai-check-status]
+verify_jwt = false
+
+[functions.ematerai-stamp]
+verify_jwt = false
+
+[functions.ematerai-resmi-webhook]
+verify_jwt = false
+
+[functions.ematerai-stamp-status]
+verify_jwt = false

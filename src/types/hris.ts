@@ -1095,4 +1095,113 @@ export type MainTab =
   | 'ai'
   | 'pengaturan';
 export type SubmissionSubTab = 'izin' | 'lembur' | 'shift' | 'exit';
-export type DocumentSubTab = 'slip' | 'pkwt';
+export type DocumentSubTab = 'slip' | 'pkwt' | 'ematerai';
+
+export type EmateraiProviderMode = 'resmi_test' | 'resmi_live';
+export type EmateraiOrderStatus = 'pending' | 'paid' | 'failed' | 'expired' | 'refunded' | 'challenge';
+export type EmateraiStampStatus = 'queued' | 'processing' | 'stamped' | 'failed';
+export type EmateraiCorner = 'bottom_right' | 'bottom_left' | 'top_right' | 'top_left';
+export type EmateraiLedgerDirection = 'IN' | 'RESERVE' | 'RELEASE' | 'OUT' | 'ADJUST' | 'REFUND';
+
+export interface EmateraiSettings {
+  id: string;
+  unitPriceRp: number;
+  serviceFeeRp: number;
+  lowStockThreshold: number;
+  isSalesEnabled: boolean;
+  providerMode: EmateraiProviderMode;
+  stockAvailable: number;
+  stockReserved: number;
+  totalSold: number;
+  lastInsufficientBalanceAt: string | null;
+  updatedAt: string;
+}
+
+export interface EmateraiStockBatch {
+  id: string;
+  batchCode: string;
+  qtyAdded: number;
+  unitCostRp: number;
+  totalCostRp: number;
+  supplierName: string;
+  invoiceRef: string | null;
+  proofR2Key: string | null;
+  note: string | null;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+export interface EmateraiStockLedgerEntry {
+  id: string;
+  direction: EmateraiLedgerDirection;
+  qty: number;
+  availableAfter: number;
+  reservedAfter: number;
+  refType: string;
+  refId: string | null;
+  actorUid: string | null;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface EmateraiOrder {
+  id: string;
+  orderCode: string;
+  buyerUid: string;
+  qty: number;
+  unitPriceRp: number;
+  serviceFeeRp: number;
+  grossAmountRp: number;
+  status: EmateraiOrderStatus;
+  stockReleased: boolean;
+  midtransTxId: string | null;
+  midtransStatus: string | null;
+  paymentType: string;
+  qrisUrl: string | null;
+  qrisString: string | null;
+  expiresAt: string | null;
+  paidAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EmateraiStamp {
+  id: string;
+  ownerUid: string;
+  idempotencyKey: string;
+  resmiJobId: string | null;
+  mode: 'test' | 'live';
+  documentType: string;
+  documentNumber: string | null;
+  docTitle: string;
+  pageNumber: number;
+  corner: EmateraiCorner | null;
+  posX: number | null;
+  posY: number | null;
+  sourceR2Key: string;
+  stampedR2Key: string | null;
+  serialNumber: string | null;
+  providerPriceIdr: number | null;
+  status: EmateraiStampStatus;
+  chargedWallet: boolean;
+  walletRefunded: boolean;
+  providerRefunded: boolean;
+  errorCode: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+  completedAt: string | null;
+  updatedAt: string;
+}
+
+export interface EmateraiDocumentType {
+  name: string;
+  code?: string;
+}
+
+export interface EmateraiProviderInfo {
+  available?: boolean;
+  price_idr?: number;
+  scopes?: string[];
+  mode?: string;
+  [key: string]: unknown;
+}

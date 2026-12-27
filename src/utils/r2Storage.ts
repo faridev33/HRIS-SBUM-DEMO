@@ -7,6 +7,7 @@ export type R2Folder =
   | 'profiles'
   | 'documents'
   | 'contracts'
+  | 'ematerai'
   | 'attendance'
   | 'todos'
   | 'leaves'
@@ -23,7 +24,8 @@ function isPermanentR2Key(objectKey: string): boolean {
   return (
     objectKey.startsWith('profiles/') ||
     objectKey.startsWith('documents/') ||
-    objectKey.startsWith('contracts/')
+    objectKey.startsWith('contracts/') ||
+    objectKey.startsWith('ematerai/')
   );
 }
 
@@ -31,7 +33,7 @@ function isPermanentR2Key(objectKey: string): boolean {
 const R2_DOCUMENT_FILE_REGEX = /\.(pdf|doc|docx|xls|xlsx|csv)$/i;
 
 const R2_OBJECT_KEY_REGEX =
-  /^(profiles|documents|contracts|attendance|todos|leaves|payroll)\/[a-zA-Z0-9_-]{1,128}\/[a-zA-Z0-9._-]{1,160}$/;
+  /^(profiles|documents|contracts|ematerai|attendance|todos|leaves|payroll)\/[a-zA-Z0-9_-]{1,128}\/[a-zA-Z0-9._-]{1,160}$/;
 
 const blobUrlCache = new Map<string, string>();
 const inflightFetches = new Map<string, Promise<string>>();
@@ -116,7 +118,7 @@ export async function uploadToR2(file: Blob, objectKey: string): Promise<string>
     throw new Error('VITE_R2_GATEWAY_URL belum dikonfigurasi.');
   }
   const isDocumentFile =
-    /^(documents|contracts)\//.test(objectKey) && R2_DOCUMENT_FILE_REGEX.test(objectKey);
+    /^(documents|contracts|ematerai)\//.test(objectKey) && R2_DOCUMENT_FILE_REGEX.test(objectKey);
   const maxBytes = isDocumentFile
     ? R2_DOCUMENT_MAX_BYTES
     : isPermanentR2Key(objectKey)

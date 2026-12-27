@@ -223,6 +223,14 @@ html {
       color: #E8F0FE;
     }
 
+    /* Aksen garis Natal halus di bawah navbar atas saat Tema Natal aktif */
+    html.christmas header {
+      border-bottom-color: #D49B16;
+      box-shadow:
+        0 4px 18px rgba(10, 22, 50, 0.28),
+        0 2px 0 rgba(220, 38, 38, 0.45);
+    }
+
     /* Cosmic Glassmorphism: frosted glass + border tipis bercahaya untuk Light Mode & Night Mode */
     .bg-white,
     .bg-white\/95,
@@ -1309,6 +1317,59 @@ html {
 .sbm-starry-sky-light .sbm-stars-layer-1,
 .sbm-starry-sky-light .sbm-stars-layer-2 {
   filter: invert(52%) sepia(28%) saturate(680%) hue-rotate(178deg) brightness(96%) contrast(88%);
+}
+
+/* Tema Natal (Opsi B): tambahan kilau aurora musim dingin di atas langit malam
+ * maupun langit siang tanpa mengubah warna dasar kartu atau hasil cetak. */
+.sbm-starry-sky.sbm-christmas-sky {
+  background:
+    radial-gradient(ellipse at 16% 18%, rgba(16, 185, 129, 0.16) 0%, transparent 48%),
+    radial-gradient(ellipse at 84% 20%, rgba(234, 185, 56, 0.14) 0%, transparent 42%),
+    radial-gradient(ellipse at 50% 88%, rgba(56, 189, 248, 0.18) 0%, transparent 56%),
+    radial-gradient(ellipse at 72% 62%, rgba(220, 38, 38, 0.10) 0%, transparent 44%),
+    linear-gradient(165deg, #020814 0%, #061529 48%, #0B223C 100%);
+}
+
+.sbm-starry-sky-light.sbm-christmas-sky {
+  background:
+    radial-gradient(ellipse 115% 85% at 10% 0%, rgba(56, 189, 248, 0.34) 0%, rgba(147, 197, 253, 0.18) 44%, transparent 72%),
+    radial-gradient(ellipse 95% 75% at 96% 10%, rgba(52, 211, 153, 0.16) 0%, transparent 60%),
+    radial-gradient(ellipse 130% 85% at 52% 108%, rgba(62, 128, 220, 0.28) 0%, transparent 66%),
+    linear-gradient(160deg, #E8F3FF 0%, #D1E5FA 36%, #BBD5F2 70%, #ABC9EC 100%);
+}
+
+@keyframes sbm-xmas-twinkle {
+  0%, 100% {
+    opacity: 0.42;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sbm-xmas-light-a {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: sbm-xmas-twinkle 1.9s ease-in-out infinite;
+  }
+  .sbm-xmas-light-b {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: sbm-xmas-twinkle 2.4s ease-in-out 0.6s infinite;
+  }
+  .sbm-xmas-light-c {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: sbm-xmas-twinkle 2.8s ease-in-out 1.2s infinite;
+  }
+  .sbm-xmas-star-glow {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: sbm-xmas-twinkle 3.2s ease-in-out infinite;
+  }
 }
 
 /* Mode terang: amber-600 hanya 3.2:1 di atas putih, di bawah ambang WCAG

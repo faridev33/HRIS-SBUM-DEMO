@@ -186,6 +186,8 @@ const LOCAL_ATTENDANCE_LOCATION_KEY = 'sbum_hris_attendance_location_v1';
 const LOCAL_SHIFT_SWAP_POLICY_KEY = 'sbum_hris_shift_swap_policy_v1';
 /** Preferensi tema tampilan (terang/gelap) yang dipilih user; bertahan lintas sesi. */
 const LOCAL_THEME_KEY = 'sbum_theme_v1';
+/** Preferensi tema Natal (salju & pohon Natal di atas tema terang/gelap), lintas sesi. */
+const LOCAL_CHRISTMAS_KEY = 'sbum_christmas_theme_v1';
 /** Latar Cosmic (kepadatan bintang, kekuatan latar) & opasitas lapis kaca kartu (1–100), lintas sesi. */
 const LOCAL_STAR_DENSITY_KEY = 'sbum_star_density_v1';
 const LOCAL_CARD_OPACITY_KEY = 'sbum_card_opacity_v1';
@@ -211,6 +213,17 @@ function loadStoredTheme(): ThemeMode {
     // Abaikan storage yang tidak tersedia.
   }
   return 'dark';
+}
+
+function loadStoredChristmasTheme(): boolean {
+  try {
+    const raw = localStorage.getItem(LOCAL_CHRISTMAS_KEY);
+    if (raw === '0' || raw === 'false') return false;
+    if (raw === '1' || raw === 'true') return true;
+  } catch {
+    // Abaikan storage yang tidak tersedia.
+  }
+  return true;
 }
 
 /** Batasi nilai pengaturan ke rentang 1–100 (bulat); nilai rusak jatuh ke `fallback`. */
@@ -383,6 +396,10 @@ interface HrisContextValue {
   theme: ThemeMode;
   setTheme: (mode: ThemeMode) => void;
   toggleTheme: () => void;
+  /** Efek tema Natal (salju turun & pohon Natal), dapat dipadukan dengan Light maupun Night Mode. */
+  christmasTheme: boolean;
+  setChristmasTheme: (enabled: boolean) => void;
+  toggleChristmasTheme: () => void;
   /** Kepadatan bintang latar Cosmic (1–100; 50 = jumlah baku). */
   starDensity: number;
   setStarDensity: (value: number) => void;
@@ -820,6 +837,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   const [wibNow, setWibNow] = useState(() => getWibComponents(new Date()));
   // Tema tampilan global (terang/gelap) — tersimpan lintas sesi.
   const [theme, setThemeState] = useState<ThemeMode>(loadStoredTheme);
+  // Tema Natal (salju & pohon Natal) — tersimpan lintas sesi.
+  const [christmasTheme, setChristmasThemeState] = useState<boolean>(loadStoredChristmasTheme);
   // Latar Cosmic (kepadatan bintang) & opasitas lapis kaca kartu — tersimpan lintas sesi.
   const [starDensity, setStarDensityState] = useState(() =>
     loadStoredPercent(LOCAL_STAR_DENSITY_KEY, STAR_DENSITY_DEFAULT)
@@ -975,6 +994,16 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     }
   }, [theme]);
 
+  // Terapkan class .christmas ke <html> dan simpan preferensi Tema Natal.
+  useEffect(() => {
+    document.documentElement.classList.toggle('christmas', christmasTheme);
+    try {
+      localStorage.setItem(LOCAL_CHRISTMAS_KEY, christmasTheme ? '1' : '0');
+    } catch {
+      // Abaikan storage yang tidak tersedia.
+    }
+  }, [christmasTheme]);
+
   // Simpan pengaturan tampilan agar bertahan setelah refresh.
   useEffect(() => {
     try {
@@ -1027,6 +1056,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     () => setThemeState((prev) => (prev === 'light' ? 'dark' : 'light')),
     []
   );
+  const setChristmasTheme = useCallback((enabled: boolean) => setChristmasThemeState(enabled), []);
+  const toggleChristmasTheme = useCallback(() => setChristmasThemeState((prev) => !prev), []);
 
   // Live WIB Clock
   useEffect(() => {
@@ -8057,6 +8088,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     theme,
     setTheme,
     toggleTheme,
+    christmasTheme,
+    setChristmasTheme,
+    toggleChristmasTheme,
     starDensity,
     setStarDensity,
     cardOpacity,

@@ -23,6 +23,7 @@ import {
   ShieldAlert,
   Search,
   ShieldCheck,
+  Stamp,
   UserCheck,
   UserPlus,
   Users,
@@ -56,6 +57,7 @@ import {
 } from '../../utils/exportUtils';
 import { AttendanceLocationSettingsPanel } from './AttendanceLocationSettingsPanel';
 import { AdminContractPanel } from './AdminContractPanel';
+import { AdminEmateraiPanel } from './AdminEmateraiPanel';
 import { AdminInvoicePanel } from './AdminInvoicePanel';
 import { AdminPayrollPanel } from './AdminPayrollPanel';
 import { EmployeeDetailPage } from './EmployeeDetailPage';
@@ -89,6 +91,7 @@ export type HrdSubTab =
   | 'payroll'
   | 'kertas-kerja-pph21'
   | 'invoice'
+  | 'ematerai'
   | 'lokasi'
   | 'kontrak'
   | 'divisi'
@@ -648,6 +651,11 @@ export function HrdView({
               id: 'invoice',
               label: 'Invoice Klien',
               icon: <Receipt className="w-4 h-4 shrink-0" />,
+            },
+            {
+              id: 'ematerai',
+              label: 'e-Meterai',
+              icon: <Stamp className="w-4 h-4 shrink-0" />,
             },
             {
               id: 'kontrak',
@@ -1522,6 +1530,9 @@ export function HrdView({
 
       {/* SUBTAB 5b: INVOICE TAGIHAN KLIEN (KHUSUS ADMIN) */}
       {subTab === 'invoice' && <AdminInvoicePanel onShowToast={showToast} />}
+
+      {/* SUBTAB 5c: STOK & PENJUALAN E-METERAI (KHUSUS ADMIN) */}
+      {subTab === 'ematerai' && <AdminEmateraiPanel onShowToast={showToast} />}
 
       {/* SUBTAB 6: KELOLA KONTRAK PKO / PKWT PER KARYAWAN */}
       {subTab === 'kontrak' && <AdminContractPanel onShowToast={showToast} />}

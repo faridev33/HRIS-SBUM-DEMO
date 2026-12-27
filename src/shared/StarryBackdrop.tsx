@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { useHris } from '../context/HrisContext';
+import { ChristmasTree } from './ChristmasTree';
 
 interface StarParticle {
   x: number;
@@ -25,6 +26,19 @@ interface ShootingStar {
   maxLife: number;
 }
 
+interface SnowflakeParticle {
+  x: number;
+  y: number;
+  radius: number;
+  vy: number;
+  vxDrift: number;
+  swayAmp: number;
+  swaySpeed: number;
+  swayPhase: number;
+  alpha: number;
+  softGlow: boolean;
+}
+
 const STAR_COLORS = [
   '255, 255, 255', // Putih bintang
   '255, 255, 255',
@@ -40,14 +54,15 @@ const STAR_COLORS = [
  * kedalaman paralaks, kelip halus, dan sesekali bintang jatuh.
  */
 export function StarryBackdrop() {
-  const { theme, starDensity } = useHris();
+  const { theme, starDensity, christmasTheme } = useHris();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // Kepadatan 1–100 dibaca tiap frame lewat ref: menggeser slider hanya mengubah
-  // jumlah bintang yang digambar, tanpa membangun ulang starfield atau me-restart animasi.
+  // jumlah bintang/salju yang digambar, tanpa membangun ulang atau me-restart animasi.
   const densityRef = useRef(starDensity);
   // Tema juga dibaca tiap frame: di langit siang bintang digambar lebih pudar
   // supaya tidak tampak seperti bintik debu di atas latar terang.
   const themeRef = useRef(theme);
+  const christmasRef = useRef(christmasTheme);
   // Gambar ulang manual: saat prefers-reduced-motion tidak ada loop animasi,
   // jadi tanpa ini perubahan kepadatan tidak terlihat sampai halaman dimuat ulang.
   const redrawRef = useRef<(() => void) | null>(null);
@@ -55,8 +70,9 @@ export function StarryBackdrop() {
   useEffect(() => {
     densityRef.current = starDensity;
     themeRef.current = theme;
+    christmasRef.current = christmasTheme;
     redrawRef.current?.();
-  }, [starDensity, theme]);
+  }, [starDensity, theme, christmasTheme]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -72,6 +88,7 @@ export function StarryBackdrop() {
     let height = 0;
     let dpr = 1;
     let stars: StarParticle[] = [];
+    let snowflakes: SnowflakeParticle[] = [];
     const meteor: ShootingStar = {
       active: false,
       x: 0,
@@ -119,6 +136,42 @@ export function StarryBackdrop() {
           vy: -(speedBase * (0.65 + Math.random() * 0.55)),
           color: STAR_COLORS[i % STAR_COLORS.length],
           glow: depth === 2,
+        };
+      }
+
+      const snowBase = Math.min(220, Math.max(90, Math.round(area / 9500)));
+      const snowCount = snowBase * 2;
+      snowflakes = new Array<SnowflakeParticle>(snowCount);
+      for (let i = 0; i < snowCount; i += 1) {
+        const layerRoll = Math.random();
+        // 3 lapis kedalaman salju: kabut jauh (50%), serpih sedang (35%), bokeh depan (15%)
+        const depth = layerRoll < 0.5 ? 0 : layerRoll < 0.85 ? 1 : 2;
+        snowflakes[i] = {
+          x: Math.random() * width,
+          y: Math.random() * height,
+          radius:
+            depth === 0
+              ? 0.9 + Math.random() * 0.7
+              : depth === 1
+                ? 1.7 + Math.random() * 1.1
+                : 2.9 + Math.random() * 1.6,
+          vy:
+            depth === 0
+              ? 18 + Math.random() * 14
+              : depth === 1
+                ? 34 + Math.random() * 20
+                : 52 + Math.random() * 26,
+          vxDrift: (Math.random() - 0.35) * 10,
+          swayAmp: depth === 0 ? 6 : depth === 1 ? 12 : 18,
+          swaySpeed: 0.7 + Math.random() * 1.1,
+          swayPhase: Math.random() * Math.PI * 2,
+          alpha:
+            depth === 0
+              ? 0.34 + Math.random() * 0.25
+              : depth === 1
+                ? 0.58 + Math.random() * 0.27
+                : 0.75 + Math.random() * 0.22,
+          softGlow: depth === 2,
         };
       }
     };
@@ -177,6 +230,50 @@ export function StarryBackdrop() {
         ctx.arc(s.x, s.y, s.radius, 0, Math.PI * 2);
         ctx.fillStyle = `rgba(${s.color}, ${alpha.toFixed(3)})`;
         ctx.fill();
+      }
+
+      if (christmasRef.current) {
+        const isDark = themeRef.current === 'dark';
+        const visibleSnow = Math.min(
+          snowflakes.length,
+          Math.max(1, Math.round((snowflakes.length * densityRef.current) / 100))
+        );
+        for (let i = 0; i < visibleSnow; i += 1) {
+          const f = snowflakes[i];
+          if (!reducedMotion && dt > 0) {
+            f.y += f.vy * dt;
+            f.x += f.vxDrift * dt + Math.sin(timeSec * f.swaySpeed + f.swayPhase) * f.swayAmp * dt;
+            if (f.y > height + 8) {
+              f.y = -8;
+              f.x = Math.random() * width;
+            }
+            if (f.x < -8) {
+              f.x = width + 8;
+            } else if (f.x > width + 8) {
+              f.x = -8;
+            }
+          }
+
+          const flakeAlpha = isDark ? f.alpha : Math.min(0.95, f.alpha * 0.92);
+          if (f.softGlow) {
+            ctx.beginPath();
+            ctx.arc(f.x, f.y, f.radius * 2.2, 0, Math.PI * 2);
+            ctx.fillStyle = isDark
+              ? `rgba(224, 242, 254, ${(flakeAlpha * 0.22).toFixed(3)})`
+              : `rgba(147, 197, 253, ${(flakeAlpha * 0.28).toFixed(3)})`;
+            ctx.fill();
+          }
+
+          ctx.beginPath();
+          ctx.arc(f.x, f.y, f.radius, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(255, 255, 255, ${flakeAlpha.toFixed(3)})`;
+          ctx.fill();
+          if (!isDark && f.radius >= 1.6) {
+            ctx.strokeStyle = `rgba(125, 168, 224, ${(flakeAlpha * 0.45).toFixed(3)})`;
+            ctx.lineWidth = 0.7;
+            ctx.stroke();
+          }
+        }
       }
 
       if (!reducedMotion && dt > 0) {
@@ -247,15 +344,18 @@ export function StarryBackdrop() {
   }, []);
 
   return (
-    <div
-      aria-hidden="true"
-      className={`no-print pointer-events-none fixed inset-0 z-0 overflow-hidden ${
-        theme === 'dark' ? 'sbm-starry-sky' : 'sbm-starry-sky-light'
-      }`}
-    >
-      <div className="sbm-stars-layer-1 absolute inset-0" />
-      <div className="sbm-stars-layer-2 absolute inset-0" />
-      <canvas ref={canvasRef} className="absolute inset-0 block w-full h-full" />
-    </div>
+    <>
+      <div
+        aria-hidden="true"
+        className={`no-print pointer-events-none fixed inset-0 z-0 overflow-hidden ${
+          theme === 'dark' ? 'sbm-starry-sky' : 'sbm-starry-sky-light'
+        }${christmasTheme ? ' sbm-christmas-sky' : ''}`}
+      >
+        <div className="sbm-stars-layer-1 absolute inset-0" />
+        <div className="sbm-stars-layer-2 absolute inset-0" />
+        <canvas ref={canvasRef} className="absolute inset-0 block w-full h-full" />
+      </div>
+      {christmasTheme && <ChristmasTree variant="corner" />}
+    </>
   );
 }

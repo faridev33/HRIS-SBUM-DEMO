@@ -11,6 +11,7 @@ import {
   Shield,
   Sparkles,
   Sun,
+  TreePine,
 } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
 import type { MainTab } from '../types/hris';
@@ -37,7 +38,7 @@ const DESKTOP_NAV: Array<{ id: MainTab; label: string; icon: React.ReactNode }> 
 ];
 
 export function HeaderBar({ activeTab, onSelectTab, pendingCount }: HeaderBarProps) {
-  const { currentUser, logout, theme, toggleTheme } = useHris();
+  const { currentUser, logout, theme, toggleTheme, christmasTheme, toggleChristmasTheme } = useHris();
   const { containerRef: navRef, rect: navPill } = useSlidingIndicator([
     activeTab,
     currentUser?.role,
@@ -167,6 +168,25 @@ export function HeaderBar({ activeTab, onSelectTab, pendingCount }: HeaderBarPro
             </span>
           </div>
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={toggleChristmasTheme}
+              aria-pressed={christmasTheme}
+              title={
+                christmasTheme
+                  ? 'Tema Natal aktif (salju & pohon Natal) — klik untuk matikan'
+                  : 'Aktifkan Tema Natal (salju & pohon Natal)'
+              }
+              aria-label="Aktifkan atau matikan Tema Natal"
+              className={`font-bold transition-colors py-1 px-2 rounded-lg whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer ${
+                christmasTheme
+                  ? 'bg-emerald-500/20 text-[#86EFAC] border border-emerald-400/35 hover:bg-emerald-500/30'
+                  : 'text-white/80 hover:text-[#F3CA62] hover:bg-white/10'
+              }`}
+            >
+              <TreePine className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Natal</span>
+            </button>
             <button
               type="button"
               onClick={toggleTheme}

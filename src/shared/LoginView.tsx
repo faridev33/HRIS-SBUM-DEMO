@@ -8,7 +8,9 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Snowflake,
   Sun,
+  TreePine,
   X,
   Zap,
 } from 'lucide-react';
@@ -30,6 +32,7 @@ import {
   resolveLoginCards,
   type LoginCard,
 } from './loginDirectory';
+import { ChristmasTree } from './ChristmasTree';
 import { SbumFullLogo } from './SbumLogo';
 import { StarryBackdrop } from './StarryBackdrop';
 
@@ -51,6 +54,8 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
     accountDisabledNotice,
     theme,
     toggleTheme,
+    christmasTheme,
+    toggleChristmasTheme,
     loginWithEmail,
     resendVerificationEmail,
     refreshAuthUser,
@@ -235,7 +240,23 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
     <div className="relative min-h-screen w-full bg-[#F4F7FB] flex items-center justify-center p-3 sm:p-6 lg:p-8">
       <StarryBackdrop />
       <main className="relative z-10 w-full max-w-5xl mx-auto space-y-3">
-        <div className="flex justify-end">
+        <div className="flex flex-wrap justify-end gap-2">
+          <button
+            type="button"
+            onClick={toggleChristmasTheme}
+            aria-pressed={christmasTheme}
+            aria-label="Aktifkan atau matikan Tema Natal"
+            className={`h-9 px-3.5 rounded-full border text-xs font-extrabold shadow-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+              christmasTheme
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-900 hover:border-emerald-500'
+                : 'bg-white/95 border-slate-200 text-[#0B2453] hover:border-[#C69214]'
+            }`}
+          >
+            <TreePine
+              className={`w-3.5 h-3.5 ${christmasTheme ? 'text-emerald-700' : 'text-slate-500'}`}
+            />
+            <span>{christmasTheme ? 'Tema Natal: Aktif' : 'Tema Natal'}</span>
+          </button>
           <button
             type="button"
             onClick={toggleTheme}
@@ -251,9 +272,17 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
           </button>
         </div>
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch">
-          <section className="lg:col-span-7 rounded-3xl bg-gradient-to-br from-[#0B2453] via-[#12305F] to-[#0B2453] text-white p-7 sm:p-9 flex flex-col justify-between gap-8 shadow-xl">
-            <div className="space-y-5">
-              <SbumFullLogo className="items-start" onDark />
+          <section className="relative overflow-hidden lg:col-span-7 rounded-3xl bg-gradient-to-br from-[#0B2453] via-[#12305F] to-[#0B2453] text-white p-7 sm:p-9 flex flex-col justify-between gap-8 shadow-xl">
+            <div className="relative z-10 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <SbumFullLogo className="items-start" onDark />
+                {christmasTheme && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300/35 bg-emerald-500/20 px-3 py-1 text-[11px] font-extrabold text-[#A7F3D0]">
+                    <Snowflake className="w-3.5 h-3.5 text-sky-200 shrink-0" />
+                    <span>Selamat Natal</span>
+                  </span>
+                )}
+              </div>
               <div className="space-y-2">
                 <h1 className="text-2xl sm:text-3xl font-extrabold leading-tight">
                   Absensi &amp; HRIS Terpadu
@@ -265,7 +294,7 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
               </div>
             </div>
 
-            <ul className="space-y-3 text-sm">
+            <ul className={`relative z-10 space-y-3 text-sm ${christmasTheme ? 'pr-24 sm:pr-44' : ''}`}>
               <li className="flex items-start gap-3">
                 <ShieldCheck className="w-4 h-4 mt-0.5 text-[#C69214] shrink-0" />
                 <span className="text-white/80">Data karyawan &amp; absensi terpusat di Supabase.</span>
@@ -280,12 +309,19 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
               </li>
             </ul>
 
-            <div className="space-y-2.5">
+            <div className={`relative z-10 space-y-2.5 ${christmasTheme ? 'pr-28 sm:pr-44' : ''}`}>
               <div className="text-[11px] text-white/60">
                 PT Sinar Bunga Mas &bull; One Stop Business Services
               </div>
               <AppVersionBadge onDark />
             </div>
+
+            {christmasTheme && (
+              <ChristmasTree
+                variant="hero"
+                className="absolute -bottom-1 right-2 sm:right-5 w-32 sm:w-44 lg:w-48 opacity-95"
+              />
+            )}
           </section>
 
           {/* Auth card */}

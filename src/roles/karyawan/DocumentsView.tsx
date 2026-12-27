@@ -10,6 +10,7 @@ import {
   Loader2,
   Pencil,
   Printer,
+  Stamp,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -35,6 +36,8 @@ import { ImageZoomModal } from '../../shared/ImageZoomModal';
 import { SbumBadgeIcon } from '../../shared/SbumLogo';
 import { ContractDocumentBody } from '../../shared/ContractDocumentBody';
 import { ContractSignatureBlock } from '../../shared/ContractSignatureBlock';
+import { EmateraiBuyView } from '../../shared/EmateraiBuyView';
+import { EmateraiStampView } from '../../shared/EmateraiStampView';
 import { downloadContractPdf } from '../../utils/contractPdf';
 import { contractHeaderSubtitle } from '../../utils/contractText';
 import {
@@ -85,6 +88,7 @@ export function DocumentsView({
     [wibNow.year, wibNow.month]
   );
   const [selectedPeriodKey, setSelectedPeriodKey] = useState(payslipPeriods[0].key);
+  const [emateraiMode, setEmateraiMode] = useState<'buy' | 'stamp'>('buy');
   const selectedPeriod =
     payslipPeriods.find((p) => p.key === selectedPeriodKey) ?? {
       key: wibNow.periodKey,
@@ -295,12 +299,13 @@ export function DocumentsView({
   const subTabs: Array<{ id: DocumentSubTab; label: string; icon: React.ReactNode }> = [
     { id: 'slip', label: 'Slip Gaji', icon: <Banknote className="w-4 h-4" /> },
     { id: 'pkwt', label: 'PKO / PKWT', icon: <FileBadge2 className="w-4 h-4" /> },
+    { id: 'ematerai', label: 'e-Meterai', icon: <Stamp className="w-4 h-4" /> },
   ];
 
   return (
     <div className="space-y-5">
       {/* Segmented Sub-Tab Bar */}
-      <div className="no-print rounded-2xl bg-white p-1.5 shadow-sm border border-slate-200/80 grid grid-cols-2 gap-1.5">
+      <div className="no-print rounded-2xl bg-white p-1.5 shadow-sm border border-slate-200/80 grid grid-cols-3 gap-1.5">
         {subTabs.map((tab) => {
           const active = activeSubTab === tab.id;
           return (
@@ -320,6 +325,47 @@ export function DocumentsView({
           );
         })}
       </div>
+
+      {/* TAB 3: E-METERAI (BELI QRIS & PEMBUBUHAN PDF) */}
+      {activeSubTab === 'ematerai' && currentUser && (
+        <div className="space-y-4">
+          <div className="no-print rounded-2xl bg-white p-1.5 shadow-sm border border-slate-200/80 grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => setEmateraiMode('buy')}
+              className={`h-10 rounded-xl px-3 text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+                emateraiMode === 'buy'
+                  ? 'bg-[#0B2453] text-white shadow-xs'
+                  : 'sbm-subnav-tab'
+              }`}
+            >
+              Beli Meterai (QRIS)
+            </button>
+            <button
+              type="button"
+              onClick={() => setEmateraiMode('stamp')}
+              className={`h-10 rounded-xl px-3 text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+                emateraiMode === 'stamp'
+                  ? 'bg-[#0B2453] text-white shadow-xs'
+                  : 'sbm-subnav-tab'
+              }`}
+            >
+              Pembubuhan PDF
+            </button>
+          </div>
+          {emateraiMode === 'buy' ? (
+            <EmateraiBuyView
+              uid={currentUser.uid}
+              onGoToStamp={() => setEmateraiMode('stamp')}
+            />
+          ) : (
+            <EmateraiStampView
+              uid={currentUser.uid}
+              onGoToBuy={() => setEmateraiMode('buy')}
+            />
+          )}
+        </div>
+      )}
 
       {/* TAB 1: SLIP GAJI */}
       {activeSubTab === 'slip' && (

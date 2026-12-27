@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Bell, BellOff, Blend, Camera, Contrast, ImagePlus, Info, KeyRound, Loader2, Lock, Moon, Palette, Pencil, Save, Sparkles, Sun, Trash2, Upload, Waves, ZoomIn } from 'lucide-react';
+import { AlertTriangle, Bell, BellOff, Blend, Camera, Contrast, ImagePlus, Info, KeyRound, Loader2, Lock, Moon, Palette, Pencil, Save, Snowflake, Sparkles, Sun, Trash2, TreePine, Upload, Waves, ZoomIn } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
 import {
   MEDIA_MAX_BYTES,
@@ -139,6 +139,8 @@ export function SettingsView() {
     currentUser,
     theme,
     setTheme,
+    christmasTheme,
+    toggleChristmasTheme,
     starDensity,
     setStarDensity,
     cardOpacity,
@@ -991,6 +993,46 @@ export function SettingsView() {
 
         <button
           type="button"
+          onClick={toggleChristmasTheme}
+          aria-pressed={christmasTheme}
+          className={`w-full rounded-2xl border-2 px-4 py-3 text-left transition-colors cursor-pointer ${
+            christmasTheme
+              ? 'border-[#C69214] bg-[#FFFBEB]'
+              : 'border-slate-200 bg-[#F9FBFE] hover:border-slate-300'
+          }`}
+        >
+          <span className="flex items-center justify-between gap-3">
+            <span className="inline-flex items-center gap-2 text-sm font-extrabold text-[#0B2453]">
+              <TreePine
+                className={`w-4 h-4 shrink-0 ${
+                  christmasTheme ? 'text-emerald-600' : 'text-slate-500'
+                }`}
+              />
+              <span>Tema Natal (Salju &amp; Pohon Natal)</span>
+              <Snowflake
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  christmasTheme ? 'text-sky-500' : 'text-slate-400'
+                }`}
+              />
+            </span>
+            <span
+              className={`shrink-0 text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
+                christmasTheme
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-slate-100 text-slate-600 border-slate-200'
+              }`}
+            >
+              {christmasTheme ? 'Aktif' : 'Nonaktif'}
+            </span>
+          </span>
+          <span className="mt-1 block text-[11px] leading-relaxed text-slate-600">
+            Menampilkan salju turun di latar belakang dan pohon Natal di halaman masuk maupun sudut
+            layar semua halaman. Dapat dipadukan dengan Light Mode maupun Night Mode.
+          </span>
+        </button>
+
+        <button
+          type="button"
           onClick={toggleShowEmptyNotificationPanel}
           aria-pressed={showEmptyNotificationPanel}
           className={`w-full rounded-2xl border-2 px-4 py-3 text-left transition-colors cursor-pointer ${
@@ -1031,8 +1073,8 @@ export function SettingsView() {
         <div className="grid gap-x-6 gap-y-4 rounded-2xl border border-slate-200 bg-[#F9FBFE] p-4 2xl:grid-cols-2">
           <RangeSlider
             id="settings-star-density"
-            label="Kepadatan Bintang"
-            hint="Jumlah bintang di latar. 50 = jumlah baku, 100 = dua kali lebih banyak, 1 = hampir kosong."
+            label="Kepadatan Bintang & Salju"
+            hint="Jumlah bintang dan butir salju (saat Tema Natal aktif). 50 = jumlah baku, 100 = dua kali lebih banyak, 1 = hampir kosong."
             icon={<Sparkles className="h-4 w-4 shrink-0 text-[#C69214]" />}
             value={starDensity}
             onChange={setStarDensity}

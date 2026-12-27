@@ -10,6 +10,7 @@ import {
   Moon,
   ShieldCheck,
   Sun,
+  TreePine,
 } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
 import { consumeOAuthCallbackErrorFromUrl, verifyRecoveryTokenHash } from '../supabase';
@@ -25,6 +26,8 @@ export function ResetPasswordView() {
     firebaseUser,
     theme,
     toggleTheme,
+    christmasTheme,
+    toggleChristmasTheme,
     changePassword,
     sendResetPassword,
     completePasswordRecovery,
@@ -135,24 +138,40 @@ export function ResetPasswordView() {
   return (
     <div className="relative min-h-screen w-full bg-[#F4F7FB] flex items-center justify-center p-3 sm:p-6 lg:p-8">
       <StarryBackdrop />
-      <button
-        type="button"
-        onClick={toggleTheme}
-        aria-label="Ganti Light Mode atau Night Mode"
-        className="fixed top-3 right-3 sm:top-5 sm:right-5 z-20 inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-white border border-slate-200 shadow-sm text-xs font-extrabold text-[#0B2453] hover:bg-slate-50 cursor-pointer"
-      >
-        {theme === 'dark' ? (
-          <>
-            <Sun className="w-4 h-4 text-[#F3CA62]" />
-            <span>Light Mode</span>
-          </>
-        ) : (
-          <>
-            <Moon className="w-4 h-4 text-[#0B2453]" />
-            <span>Night Mode</span>
-          </>
-        )}
-      </button>
+      <div className="fixed top-3 right-3 sm:top-5 sm:right-5 z-20 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={toggleChristmasTheme}
+          aria-pressed={christmasTheme}
+          aria-label="Aktifkan atau matikan Tema Natal"
+          className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border shadow-sm text-xs font-extrabold transition-colors cursor-pointer ${
+            christmasTheme
+              ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+              : 'bg-white border-slate-200 text-[#0B2453] hover:bg-slate-50'
+          }`}
+        >
+          <TreePine className={`w-4 h-4 ${christmasTheme ? 'text-emerald-700' : 'text-slate-500'}`} />
+          <span>Natal</span>
+        </button>
+        <button
+          type="button"
+          onClick={toggleTheme}
+          aria-label="Ganti Light Mode atau Night Mode"
+          className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-white border border-slate-200 shadow-sm text-xs font-extrabold text-[#0B2453] hover:bg-slate-50 cursor-pointer"
+        >
+          {theme === 'dark' ? (
+            <>
+              <Sun className="w-4 h-4 text-[#F3CA62]" />
+              <span>Light Mode</span>
+            </>
+          ) : (
+            <>
+              <Moon className="w-4 h-4 text-[#0B2453]" />
+              <span>Night Mode</span>
+            </>
+          )}
+        </button>
+      </div>
 
       <main className="relative z-10 w-full max-w-[480px] rounded-3xl bg-white shadow-xl border border-slate-200 overflow-hidden p-5 sm:p-8 space-y-5">
         <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-100">

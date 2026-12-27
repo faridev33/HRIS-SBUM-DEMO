@@ -4,8 +4,19 @@ export interface Env {
   SUPABASE_URL: string;
   SUPABASE_ANON_KEY?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
+  INTERNAL_R2_SECRET?: string;
   ALLOWED_ORIGINS: string;
   BOOTSTRAP_ADMIN_EMAIL: string;
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  if (ab.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ab.length; i++) diff |= ab[i] ^ bb[i];
+  return diff === 0;
 }
 
 interface JwtPayload {
@@ -16,7 +27,7 @@ interface JwtPayload {
 }
 
 const VALID_KEY_PATTERN =
-  /^(profiles|documents|contracts|attendance|todos|leaves|payroll)\/[a-zA-Z0-9_-]{1,128}\/[a-zA-Z0-9._-]{1,160}$/;
+  /^(profiles|documents|contracts|ematerai|attendance|todos|leaves|payroll)\/[a-zA-Z0-9_-]{1,128}\/[a-zA-Z0-9._-]{1,160}$/;
 const MAX_PERMANENT_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MiB (Foto Profil, Foto KTP/KK, scan gambar kontrak)
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MiB (Presensi, Tugas, Izin)
 // Dokumen pendukung karyawan (PDF, Word, Excel, CSV) wajar berukuran beberapa MB.
@@ -353,6 +364,56 @@ export default {
       }
     }
 
+    // Akses server-ke-server terbatas (khusus Edge Function e-Meterai) untuk
+    // menyimpan/membaca PDF di prefix `ematerai/` tanpa JWT user (mis. webhook).
+    const internalSecret = request.headers.get('X-Internal-Secret') ?? '';
+    const isInternalEmaterai =
+      Boolean(env.INTERNAL_R2_SECRET) &&
+      internalSecret.length > 0 &&
+      constantTimeEqual(internalSecret, env.INTERNAL_R2_SECRET ?? '');
+
+    if (isInternalEmaterai) {
+      if (request.method === 'POST' && url.pathname === '/upload') {
+        const form = await request.formData();
+        const file = form.get('file');
+        const key = String(form.get('key') ?? '').trim();
+        if (!file || typeof file === 'string') {
+          return json({ error: 'File wajib disertakan.' }, 400, cors);
+        }
+        if (!VALID_KEY_PATTERN.test(key) || !key.startsWith('ematerai/')) {
+          return json({ error: 'Akses internal hanya diizinkan untuk folder ematerai/.' }, 403, cors);
+        }
+        const upload = file as unknown as {
+          size: number;
+          type: string;
+          arrayBuffer(): Promise<ArrayBuffer>;
+        };
+        if (upload.size === 0 || upload.size > MAX_DOCUMENT_UPLOAD_BYTES) {
+          return json({ error: 'Ukuran dokumen e-Meterai maksimal 8 MB.' }, 400, cors);
+        }
+        await env.HRIS_BUCKET.put(key, await upload.arrayBuffer(), {
+          httpMetadata: { contentType: safeMediaType(upload.type) },
+        });
+        return json({ ok: true, key }, 200, cors);
+      }
+
+      if (request.method === 'GET' && url.pathname === '/file') {
+        const key = (url.searchParams.get('key') ?? '').trim();
+        if (!VALID_KEY_PATTERN.test(key) || !key.startsWith('ematerai/')) {
+          return json({ error: 'Akses internal hanya diizinkan untuk folder ematerai/.' }, 403, cors);
+        }
+        const object = await env.HRIS_BUCKET.get(key);
+        if (!object) return json({ error: 'File tidak ditemukan.' }, 404, cors);
+        const headers = new Headers(cors);
+        object.writeHttpMetadata(headers);
+        headers.set('Content-Type', 'application/octet-stream');
+        headers.set('X-Content-Type-Options', 'nosniff');
+        return new Response(object.body, { status: 200, headers });
+      }
+
+      return json({ error: 'Endpoint internal tidak diizinkan.' }, 403, cors);
+    }
+
     const authHeader = request.headers.get('Authorization') ?? '';
     if (!authHeader.startsWith('Bearer ')) {
       return json({ error: 'Token otorisasi tidak ditemukan.' }, 401, cors);
@@ -491,11 +552,15 @@ export default {
       }
       const folder = key.split('/')[0];
       // Gambar profil/KTP/KK tetap 2 MB; dokumen pendukung (PDF/Word/Excel/CSV)
-      // di folder documents boleh sampai 8 MB.
+      // di folder documents, contracts, dan ematerai boleh sampai 8 MB.
       const isDocumentFile =
-        (folder === 'documents' || folder === 'contracts') && DOCUMENT_FILE_EXTENSION.test(key);
+        (folder === 'documents' || folder === 'contracts' || folder === 'ematerai') &&
+        DOCUMENT_FILE_EXTENSION.test(key);
       const isPermanentMedia =
-        folder === 'profiles' || folder === 'documents' || folder === 'contracts';
+        folder === 'profiles' ||
+        folder === 'documents' ||
+        folder === 'contracts' ||
+        folder === 'ematerai';
       const maxBytes = isDocumentFile
         ? MAX_DOCUMENT_UPLOAD_BYTES
         : isPermanentMedia
@@ -517,12 +582,12 @@ export default {
 
       const pathOwnerUid = key.split('/')[1];
       if (!isBootstrap && pathOwnerUid !== callerUid) {
-        // Bukti transfer gaji dan kontrak hanya boleh diunggah HRD, bukan supervisor.
+        // Bukti transfer gaji, kontrak, dan dokumen e-Meterai hanya boleh diunggah HRD, bukan supervisor.
         const allowed = await isHrdOrSupervisor(
           callerUid,
           pathOwnerUid,
           env,
-          folder !== 'payroll' && folder !== 'contracts'
+          folder !== 'payroll' && folder !== 'contracts' && folder !== 'ematerai'
         );
         if (!allowed) return json({ error: 'Tidak diizinkan mengunggah ke folder pengguna lain.' }, 403, cors);
       }
@@ -542,13 +607,13 @@ export default {
 
       const pathOwnerUid = key.split('/')[1];
       if (!isBootstrap && pathOwnerUid !== callerUid) {
-        // Bukti transfer gaji dan kontrak hanya boleh dibaca HRD, bukan supervisor.
+        // Bukti transfer gaji, kontrak, dan dokumen e-Meterai hanya boleh dibaca HRD, bukan supervisor.
         const keyFolder = key.split('/')[0];
         const allowed = await isHrdOrSupervisor(
           callerUid,
           pathOwnerUid,
           env,
-          keyFolder !== 'payroll' && keyFolder !== 'contracts'
+          keyFolder !== 'payroll' && keyFolder !== 'contracts' && keyFolder !== 'ematerai'
         );
         if (!allowed) return json({ error: 'Akses file ditolak.' }, 403, cors);
       }
@@ -581,13 +646,13 @@ export default {
 
       const pathOwnerUid = key.split('/')[1];
       if (!isBootstrap && pathOwnerUid !== callerUid) {
-        // Bukti transfer gaji dan kontrak hanya boleh dihapus HRD, bukan supervisor.
+        // Bukti transfer gaji, kontrak, dan dokumen e-Meterai hanya boleh dihapus HRD, bukan supervisor.
         const keyFolder = key.split('/')[0];
         const allowed = await isHrdOrSupervisor(
           callerUid,
           pathOwnerUid,
           env,
-          keyFolder !== 'payroll' && keyFolder !== 'contracts'
+          keyFolder !== 'payroll' && keyFolder !== 'contracts' && keyFolder !== 'ematerai'
         );
         if (!allowed) return json({ error: 'Tidak diizinkan menghapus file ini.' }, 403, cors);
       }
