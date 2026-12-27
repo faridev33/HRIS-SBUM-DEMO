@@ -23,8 +23,8 @@ const publicKeyBytes = Buffer.concat([
   Buffer.from(publicJwk.y, 'base64url'),
 ]);
 
-console.log('# Simpan public key di env frontend (Vercel/Netlify/.env):');
-console.log(`VITE_VAPID_PUBLIC_KEY=${publicKeyBytes.toString('base64url')}`);
+console.log('# Simpan public key di env frontend (Vercel/.env.local):');
+console.log(`NEXT_PUBLIC_VAPID_PUBLIC_KEY=${publicKeyBytes.toString('base64url')}`);
 console.log('');
 console.log('# Simpan private key hanya di Supabase secrets:');
 console.log(`VAPID_PRIVATE_KEY=${privateJwk.d}`);

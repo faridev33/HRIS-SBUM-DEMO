@@ -171,16 +171,23 @@ function demoUid(email) {
 
 function readEnv() {
   const env = {};
-  const txt = readFileSync(path.join(ROOT, '.env'), 'utf8');
-  for (const line of txt.split(/\r?\n/)) {
-    const m = /^([A-Z0-9_]+)\s*=\s*"(.*)"\s*$/.exec(line.trim());
-    if (m) env[m[1]] = m[2];
+  for (const name of ['.env', '.env.local']) {
+    let txt = '';
+    try {
+      txt = readFileSync(path.join(ROOT, name), 'utf8');
+    } catch {
+      continue;
+    }
+    for (const line of txt.split(/\r?\n/)) {
+      const m = /^([A-Z0-9_]+)\s*=\s*"?(.*?)"?\s*$/.exec(line.trim());
+      if (m) env[m[1]] = m[2];
+    }
   }
   return env;
 }
 const ENV = readEnv();
-const URL_BASE = ENV.VITE_SUPABASE_URL;
-const ANON = ENV.VITE_SUPABASE_ANON_KEY;
+const URL_BASE = ENV.NEXT_PUBLIC_SUPABASE_URL ?? ENV.VITE_SUPABASE_URL;
+const ANON = ENV.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? ENV.VITE_SUPABASE_ANON_KEY;
 const ADMIN_EMAIL = 'admin@demo.sbe.local';
 const ADMIN_PASS = 'DemoSbe2026!';
 

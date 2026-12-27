@@ -29,10 +29,11 @@ const MONITORING_DIR = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(MONITORING_DIR, '..');
 const HEARTBEAT_FILE = path.join(MONITORING_DIR, 'data', 'heartbeat.jsonl');
 const METRICS_FILE = path.join(MONITORING_DIR, 'data', 'metrics.prom');
-const DEFAULT_ENV_PATH = [
+const ENV_FILES = [
   path.join(REPO_ROOT, '.env'),
+  path.join(REPO_ROOT, '.env.local'),
   path.join(REPO_ROOT, 'frontend', '.env'),
-].find((p) => fs.existsSync(p)) || path.join(REPO_ROOT, '.env');
+];
 const MAX_HISTORY = 144; // ~24 jam pada interval 10 menit
 
 const args = new Set(process.argv.slice(2));
@@ -45,22 +46,30 @@ const STATE_LABEL = { OK: 'OK', WARN: 'WARN', FAIL: 'FAIL' };
 
 function readEnvFile() {
   const env = {};
-  if (!fs.existsSync(DEFAULT_ENV_PATH)) return env;
-  for (const rawLine of fs.readFileSync(DEFAULT_ENV_PATH, 'utf8').split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#') || !line.includes('=')) continue;
-    const idx = line.indexOf('=');
-    env[line.slice(0, idx).trim()] = line.slice(idx + 1).trim().replace(/^["']|["']$/g, '');
+  for (const envPath of ENV_FILES) {
+    if (!fs.existsSync(envPath)) continue;
+    for (const rawLine of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#') || !line.includes('=')) continue;
+      const idx = line.indexOf('=');
+      env[line.slice(0, idx).trim()] = line.slice(idx + 1).trim().replace(/^["']|["']$/g, '');
+    }
   }
   return env;
 }
 
 function config() {
   const fileEnv = readEnvFile();
-  const pick = (key, fallback = '') =>
-    (process.env[key] || fileEnv[key] || fallback).trim().replace(/\/+$/, '');
+  const pick = (keys, fallback = '') => {
+    const list = Array.isArray(keys) ? keys : [keys];
+    for (const key of list) {
+      const v = (process.env[key] || fileEnv[key] || '').trim();
+      if (v) return v.replace(/\/+$/, '');
+    }
+    return fallback.trim().replace(/\/+$/, '');
+  };
   return {
-    supabaseUrl: pick('VITE_SUPABASE_URL', 'https://ltlkfijzgcceirtgzqdf.supabase.co'),
+    supabaseUrl: pick(['NEXT_PUBLIC_SUPABASE_URL', 'VITE_SUPABASE_URL'], 'https://ltlkfijzgcceirtgzqdf.supabase.co'),
     serviceKey: (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim(),
     timeoutMs: Number(process.env.SBM_PROBE_TIMEOUT_MS || 15000),
   };

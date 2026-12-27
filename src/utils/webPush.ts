@@ -6,7 +6,7 @@
  * Semua operasi dibuat fail-silent di lapisan pemanggil: kegagalan push tidak
  * boleh menghalangi presensi atau HRIS.
  */
-import { supabase } from '../supabase';
+import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 
 export type PushPermission = NotificationPermission | 'unsupported';
 
@@ -21,7 +21,7 @@ export interface PushStatus {
   platform: string;
 }
 
-const VAPID_PUBLIC_KEY = (import.meta.env.VITE_VAPID_PUBLIC_KEY ?? '').trim();
+const VAPID_PUBLIC_KEY = (process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? '').trim();
 const READY_TIMEOUT_MS = 8000;
 
 function isIosDevice(): boolean {
@@ -97,10 +97,11 @@ async function waitForRegistration(): Promise<ServiceWorkerRegistration | null> 
 }
 
 function requireSupabase() {
-  if (!supabase) {
+  const client = getSupabaseBrowserClient();
+  if (!client) {
     throw new Error('Supabase belum dikonfigurasi.');
   }
-  return supabase;
+  return client;
 }
 
 async function registerWithServer(subscription: PushSubscription): Promise<void> {

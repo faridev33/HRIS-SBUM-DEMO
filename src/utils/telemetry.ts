@@ -1,19 +1,10 @@
+'use client';
+
 /**
- * Template Modul Telemetry Frontend (Zero-Dependency, Fail-Silent)
- * Salin ke: frontend/src/utils/telemetry.ts
- * Lalu panggil `initTelemetry()` sekali di `frontend/src/main.tsx` SETELAH `render(<App />)`
- * dan panggil `trackTelemetry(...)` di `ErrorBoundary.tsx`, `HrisContext.tsx`, & `supabaseDb.ts`.
- *
- * Aturan keras:
- * - Tidak boleh melempar exception atau memblokir thread UI.
- * - Tidak menyimpan PII (email, NIK, KTP, isi foto, token).
- * - Saat user sudah login: pakai `fetch(..., { keepalive: true })` dengan Bearer JWT
- *   karena `navigator.sendBeacon` tidak mendukung header `Authorization`.
- * - Saat pra-login: boleh memakai `sendBeacon` / `fetch` tanpa JWT ke Edge Function
- *   `telemetry` (dibatasi ketat di server).
+ * Modul Telemetry Frontend (Zero-Dependency, Fail-Silent)
  */
-import { supabase } from '../supabase';
-import { APP_VERSION } from './appVersion';
+import { getSupabaseBrowserClient } from '@/lib/supabase/client';
+import { APP_VERSION } from '@/utils/appVersion';
 
 export type TelemetryEventName =
   | 'session_boot'
@@ -42,13 +33,13 @@ interface QueuedEvent {
   payload?: Record<string, string | number | boolean>;
 }
 
-const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
-const SUPABASE_ANON_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim();
+const SUPABASE_URL = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
+const SUPABASE_ANON_KEY = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? '').trim();
 const TELEMETRY_URL = SUPABASE_URL ? `${SUPABASE_URL}/functions/v1/telemetry` : '';
 
 const MAX_QUEUE = 20;
 const FLUSH_INTERVAL_MS = 10_000;
-const MAX_EVENTS_PER_SESSION = 40; // jaring aman anti-flooding dari satu tab
+const MAX_EVENTS_PER_SESSION = 40;
 
 const sessionId =
   typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -57,7 +48,7 @@ const sessionId =
 
 let initialized = false;
 let sentInSession = 0;
-let queue: QueuedEvent[] = [];
+const queue: QueuedEvent[] = [];
 let flushTimer: number | null = null;
 const dedupeSeen = new Set<string>();
 
@@ -88,18 +79,15 @@ async function flush(useBeacon = false): Promise<void> {
 
   try {
     let token = '';
-    if (supabase) {
-      const { data } = await supabase.auth.getSession();
+    const client = getSupabaseBrowserClient();
+    if (client) {
+      const { data } = await client.auth.getSession();
       token = data.session?.access_token ?? '';
     }
 
     if (useBeacon && !token && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
-      // HARUS text/plain: sendBeacon tidak bisa melakukan preflight CORS, sedangkan
-      // Blob application/json ke origin lain (supabase.co) memicu preflight sehingga
-      // request dibuang diam-diam. Edge Function tetap mem-parse body sebagai JSON.
       const blob = new Blob([body], { type: 'text/plain;charset=UTF-8' });
       if (navigator.sendBeacon(TELEMETRY_URL, blob)) return;
-      // Beacon ditolak (mis. queue penuh): lanjut ke fetch keepalive di bawah.
     }
 
     const headers: Record<string, string> = {
@@ -117,7 +105,7 @@ async function flush(useBeacon = false): Promise<void> {
       keepalive: true,
     });
   } catch {
-    // Fail-silent: jangan pernah mengganggu UI pengguna bila telemetry gagal.
+    // Fail-silent
   }
 }
 
@@ -171,7 +159,6 @@ export function initTelemetry(): void {
   if (initialized || typeof window === 'undefined' || !TELEMETRY_URL) return;
   initialized = true;
 
-  // 1) Catat error runtime global
   window.addEventListener('error', (ev) => {
     const msg = scrubText(ev.message || 'Unknown error');
     trackTelemetry('runtime_error', {
@@ -195,8 +182,6 @@ export function initTelemetry(): void {
     });
   });
 
-  // 2) Waktu muat awal (Navigation Timing) tanpa dependency web-vitals eksternal.
-  //    Bila modul dimuat setelah event `load` sudah lewat, kirim langsung.
   const reportBoot = () => {
     window.setTimeout(() => {
       try {
@@ -222,7 +207,6 @@ export function initTelemetry(): void {
     window.addEventListener('load', reportBoot, { once: true });
   }
 
-  // 3) Flush sebelum tab tertutup
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden' && queue.length > 0) {
       void flush(true);
@@ -230,7 +214,6 @@ export function initTelemetry(): void {
   });
 }
 
-/** Domain email saja (tanpa local-part) — tidak pernah mengirim alamat lengkap. */
 function emailDomain(email: string): string {
   const at = email.lastIndexOf('@');
   return at >= 0 ? email.slice(at + 1).toLowerCase() : '';
@@ -246,19 +229,14 @@ async function sha256Hex(value: string): Promise<string> {
       return hex;
     }
   } catch {
-    // Konteks tidak aman / WebCrypto tidak tersedia: lanjut tanpa hash.
+    // ignore
   }
   return '';
 }
 
-/**
- * Catat percobaan login gagal. PII yang dikirim hanya pseudonim:
- * `email_hash` (SHA-256 dari `VITE_TELEMETRY_SALT|email`, 16 hex pertama)
- * dan `email_domain`. Alamat email utuh tidak pernah dikirim.
- */
 export async function reportLoginFailure(reason: string, email: string): Promise<void> {
   const normalized = (email || '').trim().toLowerCase();
-  const salt = (import.meta.env.VITE_TELEMETRY_SALT ?? '').trim();
+  const salt = (process.env.NEXT_PUBLIC_TELEMETRY_SALT ?? '').trim();
   const hash = normalized ? await sha256Hex(`${salt}|${normalized}`) : '';
   trackTelemetry('auth_login_failed', {
     level: 'warn',

@@ -17,6 +17,8 @@ export interface AiConfig {
   model: string;
   /** 0..1, makin kecil makin konsisten. */
   temperature: number;
+  /** true = gunakan proxy server (/api/ai/*) sehingga API Key tidak disimpan di browser. */
+  useServerProxy?: boolean;
 }
 
 export interface AiModelInfo {
@@ -367,5 +369,44 @@ export async function probeAiBase(
     return { ok: false, baseUrl, latencyMs, models: [], error: message, checkedAt };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+export interface ServerAiProbeResponse {
+  configured: boolean;
+  probe?: AiProbeResult;
+  defaultModel?: string;
+}
+
+export async function probeServerAiProxy(
+  fetchImpl: typeof fetch | null = typeof fetch === 'function' ? fetch : null
+): Promise<ServerAiProbeResponse> {
+  if (!fetchImpl) return { configured: false };
+  try {
+    const res = await fetchImpl('/api/ai/models', { method: 'GET', cache: 'no-store' });
+    if (!res.ok) return { configured: false };
+    const data = (await res.json().catch(() => null)) as {
+      configured?: boolean;
+      ok?: boolean;
+      latencyMs?: number;
+      models?: AiModelInfo[];
+      defaultModel?: string;
+      error?: string | null;
+    } | null;
+    if (!data || data.configured !== true) return { configured: false };
+    return {
+      configured: true,
+      defaultModel: typeof data.defaultModel === 'string' ? data.defaultModel : undefined,
+      probe: {
+        ok: Boolean(data.ok),
+        baseUrl: '/api/ai',
+        latencyMs: Number(data.latencyMs ?? 0) || 0,
+        models: Array.isArray(data.models) ? data.models : [],
+        error: typeof data.error === 'string' ? data.error : null,
+        checkedAt: new Date().toISOString(),
+      },
+    };
+  } catch {
+    return { configured: false };
   }
 }

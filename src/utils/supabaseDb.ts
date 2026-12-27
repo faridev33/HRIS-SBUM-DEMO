@@ -1,5 +1,5 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
-import { supabase } from '../supabase';
+import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import type { InvoiceSettings } from '../types/hris';
 import { SHIFT_TEMPLATES } from './hrisLogic';
 import {
@@ -103,12 +103,13 @@ export function serverTimestamp(): string {
 }
 
 function requireClient() {
-  if (!supabase) {
+  const client = getSupabaseBrowserClient();
+  if (!client) {
     throw new Error(
-      'Supabase belum dikonfigurasi. Periksa VITE_SUPABASE_URL dan VITE_SUPABASE_ANON_KEY.'
+      'Supabase belum dikonfigurasi. Periksa NEXT_PUBLIC_SUPABASE_URL dan NEXT_PUBLIC_SUPABASE_ANON_KEY.'
     );
   }
-  return supabase;
+  return client;
 }
 
 function makeDocSnap(id: string, row: Record<string, unknown> | null): DocSnapshot {

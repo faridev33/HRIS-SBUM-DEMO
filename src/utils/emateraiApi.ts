@@ -1,4 +1,4 @@
-import { supabase } from '../supabase';
+import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import type {
   EmateraiCorner,
   EmateraiDocumentType,
@@ -187,8 +187,9 @@ function mapStamp(row: Record<string, unknown>): EmateraiStamp {
 }
 
 function requireClient() {
-  if (!supabase) throw new Error('Supabase belum dikonfigurasi.');
-  return supabase;
+  const client = getSupabaseBrowserClient();
+  if (!client) throw new Error('Supabase belum dikonfigurasi.');
+  return client;
 }
 
 async function invokeFunction(
@@ -200,8 +201,8 @@ async function invokeFunction(
   if (!session?.access_token) {
     throw new Error('Sesi login tidak ditemukan. Silakan login ulang.');
   }
-  const baseUrl = (import.meta.env.VITE_SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
-  const anonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim();
+  const baseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
+  const anonKey = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? '').trim();
   const res = await fetch(`${baseUrl}/functions/v1/${name}`, {
     method: 'POST',
     headers: {

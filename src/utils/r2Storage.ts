@@ -1,7 +1,7 @@
-import { supabase, type ServiceHealthResult } from '../supabase';
+import { getSupabaseBrowserClient, type ServiceHealthResult } from '@/lib/supabase/client';
 import { compressThumbnail } from './mediaCompression';
 
-const R2_GATEWAY_URL = (import.meta.env.VITE_R2_GATEWAY_URL ?? '').trim().replace(/\/+$/, '');
+const R2_GATEWAY_URL = (process.env.NEXT_PUBLIC_R2_GATEWAY_URL ?? '').trim().replace(/\/+$/, '');
 
 export type R2Folder =
   | 'profiles'
@@ -101,12 +101,13 @@ export function dataUrlToBlob(dataUrl: string): Blob {
 }
 
 async function getAccessToken(): Promise<string> {
-  if (!supabase) {
+  const client = getSupabaseBrowserClient();
+  if (!client) {
     throw new Error('Supabase belum dikonfigurasi.');
   }
   const {
     data: { session },
-  } = await supabase.auth.getSession();
+  } = await client.auth.getSession();
   if (!session?.access_token) {
     throw new Error('Sesi login Supabase tidak ditemukan.');
   }
@@ -115,7 +116,7 @@ async function getAccessToken(): Promise<string> {
 
 export async function uploadToR2(file: Blob, objectKey: string): Promise<string> {
   if (!isR2StorageConfigured()) {
-    throw new Error('VITE_R2_GATEWAY_URL belum dikonfigurasi.');
+    throw new Error('NEXT_PUBLIC_R2_GATEWAY_URL belum dikonfigurasi.');
   }
   const isDocumentFile =
     /^(documents|contracts|ematerai)\//.test(objectKey) && R2_DOCUMENT_FILE_REGEX.test(objectKey);
@@ -196,7 +197,7 @@ export async function fetchR2ObjectBlobUrl(objectKey: string): Promise<string> {
 
   const promise = (async () => {
     if (!isR2StorageConfigured()) {
-      throw new Error('VITE_R2_GATEWAY_URL belum dikonfigurasi.');
+      throw new Error('NEXT_PUBLIC_R2_GATEWAY_URL belum dikonfigurasi.');
     }
     const token = await getAccessToken();
 
@@ -316,8 +317,8 @@ export async function checkR2Connection(
   if (!isR2StorageConfigured()) {
     return {
       status: 'unconfigured',
-      detail: 'VITE_R2_GATEWAY_URL belum diisi (upload fallback Data URL).',
-      hint: 'Isi VITE_R2_GATEWAY_URL dengan URL Worker R2 lalu build/deploy ulang frontend.',
+      detail: 'NEXT_PUBLIC_R2_GATEWAY_URL belum diisi (upload fallback Data URL).',
+      hint: 'Isi NEXT_PUBLIC_R2_GATEWAY_URL dengan URL Worker R2 lalu build/deploy ulang frontend.',
     };
   }
   const started = performance.now();
@@ -368,7 +369,7 @@ export async function checkR2Connection(
       status: 'disconnected',
       detail: err instanceof Error ? err.message : 'Worker Cloudflare R2 tidak terjangkau.',
       hint:
-        'Worker tidak dapat dihubungi. Periksa koneksi internet, URL VITE_R2_GATEWAY_URL, ' +
+        'Worker tidak dapat dihubungi. Periksa koneksi internet, URL NEXT_PUBLIC_R2_GATEWAY_URL, ' +
         'status deploy Worker, dan apakah request diblokir CORS/ekstensi peramban.',
     };
   }

@@ -1,9 +1,11 @@
 node_modules/
+.next/
+out/
 build/
 dist/
 coverage/
-.firebase/
-firebase-export-*/
+next-env.d.ts
+tsconfig.tsbuildinfo
 .DS_Store
 *.log
 .env*

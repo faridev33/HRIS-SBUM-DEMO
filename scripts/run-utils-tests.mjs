@@ -20,7 +20,7 @@ const outDir = path.join(root, 'tmp', 'unit-tests');
 
 // Direktori yang tidak pernah memuat test aplikasi (dependency, artefak build,
 // cloud functions terpisah, hasil bundel sebelumnya).
-const SKIP_DIRS = new Set(['node_modules', 'dist', 'tmp', '.git', 'functions', 'public', 'screenshots']);
+const SKIP_DIRS = new Set(['node_modules', '.next', 'dist', 'tmp', '.git', 'functions', 'public', 'screenshots']);
 
 function collectTestFiles(dir) {
   const found = [];

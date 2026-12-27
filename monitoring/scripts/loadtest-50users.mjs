@@ -22,29 +22,29 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const MONITORING_DIR = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(MONITORING_DIR, '..');
-const ENV_PATH =
-  [path.join(REPO_ROOT, '.env'), path.join(REPO_ROOT, 'frontend', '.env')].find((p) =>
-    fs.existsSync(p)
-  ) || path.join(REPO_ROOT, '.env');
+const ENV_FILES = [
+  path.join(REPO_ROOT, '.env'),
+  path.join(REPO_ROOT, '.env.local'),
+  path.join(REPO_ROOT, 'frontend', '.env'),
+];
 
 function readEnv() {
-  if (!fs.existsSync(ENV_PATH)) return {};
-  return Object.fromEntries(
-    fs
-      .readFileSync(ENV_PATH, 'utf8')
-      .split(/\r?\n/)
-      .filter((l) => l.includes('=') && !l.trim().startsWith('#'))
-      .map((l) => {
-        const i = l.indexOf('=');
-        return [l.slice(0, i).trim(), l.slice(i + 1).trim().replace(/^["']|["']$/g, '')];
-      })
-  );
+  const out = {};
+  for (const envPath of ENV_FILES) {
+    if (!fs.existsSync(envPath)) continue;
+    for (const l of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+      if (!l.includes('=') || l.trim().startsWith('#')) continue;
+      const i = l.indexOf('=');
+      out[l.slice(0, i).trim()] = l.slice(i + 1).trim().replace(/^["']|["']$/g, '');
+    }
+  }
+  return out;
 }
 
 const env = readEnv();
-const SB = (process.env.VITE_SUPABASE_URL || env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
-const KEY = (process.env.VITE_SUPABASE_ANON_KEY || env.VITE_SUPABASE_ANON_KEY || '').trim();
-const R2 = (process.env.VITE_R2_GATEWAY_URL || env.VITE_R2_GATEWAY_URL || '').replace(/\/+$/, '');
+const SB = (process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.VITE_SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
+const KEY = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || env.NEXT_PUBLIC_SUPABASE_ANON_KEY || env.VITE_SUPABASE_ANON_KEY || '').trim();
+const R2 = (process.env.NEXT_PUBLIC_R2_GATEWAY_URL || process.env.VITE_R2_GATEWAY_URL || env.NEXT_PUBLIC_R2_GATEWAY_URL || env.VITE_R2_GATEWAY_URL || '').replace(/\/+$/, '');
 const SITE = (process.env.SBM_SITE_URL || 'https://hris-sbum-demo.vercel.app').replace(/\/+$/, '');
 
 const phase = (process.argv[2] || 'A').toUpperCase();

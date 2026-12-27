@@ -145,8 +145,7 @@ function assertFile(file: File): void {
 
 async function pdfToMarkdown(file: File): Promise<{ markdown: string; warnings: string[] }> {
   const pdfjs = await import('pdfjs-dist');
-  const worker = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
-  pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
+  pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
   const data = new Uint8Array(await file.arrayBuffer());
   const pdf = await pdfjs.getDocument({ data }).promise;
   const warnings: string[] = [];

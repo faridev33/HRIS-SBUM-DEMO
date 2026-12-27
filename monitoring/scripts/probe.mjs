@@ -34,10 +34,11 @@ const MONITORING_DIR = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(MONITORING_DIR, '..');
 // Layout lama menaruh monitoring/ di luar repo (REPO_ROOT/frontend/.env);
 // layout sekarang menaruh .env langsung di root repo.
-const DEFAULT_ENV_PATH = [
+const ENV_FILES = [
   path.join(REPO_ROOT, '.env'),
+  path.join(REPO_ROOT, '.env.local'),
   path.join(REPO_ROOT, 'frontend', '.env'),
-].find((p) => fs.existsSync(p)) || path.join(REPO_ROOT, '.env');
+];
 const HEARTBEAT_FILE = path.join(MONITORING_DIR, 'data', 'heartbeat.jsonl');
 const MAX_HEARTBEAT_LINES = 4500; // ~31 hari pada interval 10 menit
 
@@ -48,9 +49,10 @@ const SHOULD_APPEND = args.has('--append');
 const JSON_ONLY = args.has('--json');
 
 function loadConfig() {
-  let fileEnv = {};
-  if (fs.existsSync(DEFAULT_ENV_PATH)) {
-    for (const rawLine of fs.readFileSync(DEFAULT_ENV_PATH, 'utf8').split(/\r?\n/)) {
+  const fileEnv = {};
+  for (const envPath of ENV_FILES) {
+    if (!fs.existsSync(envPath)) continue;
+    for (const rawLine of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
       const line = rawLine.trim();
       if (!line || line.startsWith('#') || !line.includes('=')) continue;
       const idx = line.indexOf('=');
@@ -59,17 +61,23 @@ function loadConfig() {
       fileEnv[k] = v;
     }
   }
-  const pick = (k, fallback = '') =>
-    (process.env[k] || fileEnv[k] || fallback).trim().replace(/\/+$/, '');
+  const pick = (keys, fallback = '') => {
+    const list = Array.isArray(keys) ? keys : [keys];
+    for (const k of list) {
+      const v = (process.env[k] || fileEnv[k] || '').trim();
+      if (v) return v.replace(/\/+$/, '');
+    }
+    return fallback.trim().replace(/\/+$/, '');
+  };
 
   return {
     siteUrl: pick('SBM_SITE_URL', 'https://hris-sbum-demo.vercel.app'),
-    supabaseUrl: pick('VITE_SUPABASE_URL', 'https://ltlkfijzgcceirtgzqdf.supabase.co'),
+    supabaseUrl: pick(['NEXT_PUBLIC_SUPABASE_URL', 'VITE_SUPABASE_URL'], 'https://ltlkfijzgcceirtgzqdf.supabase.co'),
     supabaseAnonKey: pick(
-      'VITE_SUPABASE_ANON_KEY',
+      ['NEXT_PUBLIC_SUPABASE_ANON_KEY', 'VITE_SUPABASE_ANON_KEY'],
       'sb_publishable_xQzMd_Q2CmFDgAHK8eXlgw_r9_d0jJI'
     ),
-    r2GatewayUrl: pick('VITE_R2_GATEWAY_URL', 'https://sbe-r2-gateway-demo.faridev33.workers.dev'),
+    r2GatewayUrl: pick(['NEXT_PUBLIC_R2_GATEWAY_URL', 'VITE_R2_GATEWAY_URL'], 'https://sbe-r2-gateway-demo.faridev33.workers.dev'),
     githubRepo: pick('SBM_GITHUB_REPO', 'faridev33/HRIS-SBUM-DEMO'),
     expectedVersion: pick('SBM_EXPECTED_VERSION', '1.0.6'),
     timeoutMs: Number(process.env.SBM_PROBE_TIMEOUT_MS || 10000),
@@ -134,12 +142,14 @@ const checks = [
     if (!r.ok) {
       return { status: 'FAIL', latencyMs: r.ms, detail: `Koneksi gagal: ${r.error}` };
     }
-    const jsMatch = r.text.match(/\/assets\/[^"']+\.js/);
-    const cssMatch = r.text.match(/\/assets\/[^"']+\.css/);
-    ctx.shared.jsPath = jsMatch ? jsMatch[0] : '';
-    ctx.shared.cssPath = cssMatch ? cssMatch[0] : '';
+    const nextJsMatches = [...new Set(r.text.match(/\/_next\/static\/[^"'\s\\]+\.js/g) || [])];
+    const viteJsMatches = [...new Set(r.text.match(/\/assets\/[^"'\s\\]+\.js/g) || [])];
+    const jsPaths = nextJsMatches.length > 0 ? nextJsMatches : viteJsMatches;
+    ctx.shared.framework = nextJsMatches.length > 0 ? 'nextjs' : viteJsMatches.length > 0 ? 'vite' : 'unknown';
+    ctx.shared.jsPaths = jsPaths;
+    ctx.shared.jsPath = jsPaths[0] || '';
     const cache = r.headers.get('x-vercel-cache') || 'none';
-    if (r.status !== 200 || !jsMatch) {
+    if (r.status !== 200 || jsPaths.length === 0) {
       return {
         status: 'FAIL',
         latencyMs: r.ms,
@@ -151,52 +161,75 @@ const checks = [
     return {
       status,
       latencyMs: r.ms,
-      detail: `HTTP 200, cache=${cache}, bundle=${path.posix.basename(ctx.shared.jsPath)}`,
+      detail: `HTTP 200 (${ctx.shared.framework}), cache=${cache}, ${jsPaths.length} chunk (${path.posix.basename(ctx.shared.jsPath)})`,
     };
   }),
 
   makeCheck('vercel_bundle_integrity', 'frontend', async (ctx) => {
-    if (!ctx.shared.jsPath) {
+    const jsPaths = Array.isArray(ctx.shared.jsPaths) ? ctx.shared.jsPaths.slice(0, 20) : [];
+    if (jsPaths.length === 0) {
       return {
         status: 'FAIL',
         latencyMs: 0,
         detail: 'Path bundle JS tidak ditemukan dari HTML produksi.',
       };
     }
-    const r = await fetchTimed(ctx.cfg.siteUrl + ctx.shared.jsPath, {}, ctx.cfg.timeoutMs);
-    if (!r.ok || r.status !== 200) {
+    const started = performance.now();
+    const fetched = await Promise.all(
+      jsPaths.map((p) => fetchTimed(ctx.cfg.siteUrl + p, {}, ctx.cfg.timeoutMs))
+    );
+    const totalMs = Math.max(1, Math.round(performance.now() - started));
+    const failed = fetched.filter((r) => !r.ok || r.status !== 200);
+    if (failed.length === fetched.length) {
       return {
         status: 'FAIL',
-        latencyMs: r.ms,
-        detail: `Gagal unduh bundle JS: HTTP ${r.status} ${r.error || ''}`.trim(),
+        latencyMs: totalMs,
+        detail: `Gagal unduh bundle JS: HTTP ${failed[0].status} ${failed[0].error || ''}`.trim(),
       };
     }
+    const combinedText = fetched.filter((r) => r.ok && r.status === 200).map((r) => r.text).join('\n');
     const sbHost = new URL(ctx.cfg.supabaseUrl).host;
     const r2Host = new URL(ctx.cfg.r2GatewayUrl).host;
-    const hasSbUrl = r.text.includes(sbHost);
-    const hasR2Url = r.text.includes(r2Host);
-    const hasKey = r.text.includes('sb_publishable_') || r.text.includes(ctx.cfg.supabaseAnonKey.slice(0, 16));
-    const leaksSecret = /sb_secret_[A-Za-z0-9_-]{10,}/.test(r.text);
-    const hasVersion = r.text.includes(ctx.cfg.expectedVersion);
+    const hasSbUrl = combinedText.includes(sbHost);
+    let hasR2Url = combinedText.includes(r2Host);
+    const hasKey =
+      combinedText.includes('sb_publishable_') ||
+      combinedText.includes(ctx.cfg.supabaseAnonKey.slice(0, 16));
+    const leaksSecret = /sb_secret_[A-Za-z0-9_-]{10,}/.test(combinedText);
+    const hasVersion = combinedText.includes(ctx.cfg.expectedVersion);
+
+    // Next.js App Router melakukan code-splitting per route: halaman /login tidak
+    // mengimpor r2Storage.ts, sehingga verifikasi R2 env dilakukan lewat /api/health.
+    if (!hasR2Url && ctx.shared.framework === 'nextjs') {
+      const health = await fetchTimed(ctx.cfg.siteUrl + '/api/health', {}, ctx.cfg.timeoutMs);
+      if (health.ok && health.status === 200) {
+        try {
+          const parsed = JSON.parse(health.text);
+          if (parsed.r2Configured === true) hasR2Url = true;
+        } catch {
+          // ignore
+        }
+      }
+    }
 
     const problems = [];
-    if (!hasSbUrl) problems.push('VITE_SUPABASE_URL tidak ter-bake');
-    if (!hasR2Url) problems.push('VITE_R2_GATEWAY_URL tidak ter-bake');
-    if (!hasKey) problems.push('VITE_SUPABASE_ANON_KEY tidak ditemukan');
+    if (!hasSbUrl) problems.push('NEXT_PUBLIC_SUPABASE_URL / VITE_SUPABASE_URL tidak ter-bake');
+    if (!hasR2Url) problems.push('NEXT_PUBLIC_R2_GATEWAY_URL / VITE_R2_GATEWAY_URL tidak ter-bake');
+    if (!hasKey) problems.push('NEXT_PUBLIC_SUPABASE_ANON_KEY / VITE_SUPABASE_ANON_KEY tidak ditemukan');
     if (leaksSecret) problems.push('KRITIS: sb_secret_ terbawa di bundle publik');
 
     if (problems.length > 0) {
       return {
         status: 'FAIL',
-        latencyMs: r.ms,
+        latencyMs: totalMs,
         detail: problems.join('; '),
         hint: 'Periksa Vercel Environment Variables lalu Redeploy without cache.',
       };
     }
     return {
       status: hasVersion ? 'OK' : 'WARN',
-      latencyMs: r.ms,
-      detail: `${(r.text.length / 1024).toFixed(0)} KB raw, env ter-bake lengkap, version=${hasVersion ? ctx.cfg.expectedVersion : 'berbeda'}`,
+      latencyMs: totalMs,
+      detail: `${(combinedText.length / 1024).toFixed(0)} KB (${fetched.length - failed.length} chunk), env ter-bake lengkap, version=${hasVersion ? ctx.cfg.expectedVersion : 'berbeda'}`,
     };
   }),
 

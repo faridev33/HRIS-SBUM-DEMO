@@ -82,8 +82,11 @@ export async function requestAiChat(
   messages: AiChatMessage[],
   options: { timeoutMs?: number; maxTokens?: number; fetchImpl?: typeof fetch; signal?: AbortSignal } = {}
 ): Promise<AiChatResult> {
-  const baseUrl = normalizeBaseUrl(config.baseUrl);
-  if (!baseUrl) throw new AiRequestError('Base URL asisten AI belum diatur (Pengaturan -> Asisten AI).');
+  const usingProxy = Boolean(config.useServerProxy);
+  const baseUrl = usingProxy ? '/api/ai' : normalizeBaseUrl(config.baseUrl);
+  if (!usingProxy && !baseUrl) {
+    throw new AiRequestError('Base URL asisten AI belum diatur (Pengaturan -> Asisten AI).');
+  }
   if (!config.model || !config.model.trim()) throw new AiRequestError('Model asisten AI belum dipilih.');
 
   const fetchImpl = options.fetchImpl ?? (typeof fetch === 'function' ? fetch : null);
@@ -97,12 +100,14 @@ export async function requestAiChat(
   const startedAt = Date.now();
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (config.apiKey && config.apiKey.trim()) {
+  if (!usingProxy && config.apiKey && config.apiKey.trim()) {
     headers.Authorization = `Bearer ${config.apiKey.trim()}`;
   }
 
+  const endpoint = usingProxy ? '/api/ai/chat' : `${baseUrl}/chat/completions`;
+
   try {
-    const response = await fetchImpl(`${baseUrl}/chat/completions`, {
+    const response = await fetchImpl(endpoint, {
       method: 'POST',
       headers,
       signal: controller.signal,

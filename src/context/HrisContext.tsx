@@ -1,4 +1,7 @@
+'use client';
+
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useTheme } from '@/contexts/ThemeContext';
 import {
   type AppAuthUser,
   adoptImplicitSessionFromUrl,
@@ -7,13 +10,14 @@ import {
   deleteEmployeeAccount,
   getAuthRedirectUrl,
   getAuthResetPasswordUrl,
+  getSupabaseBrowserClient,
   mapSupabaseAuthError,
   provisionEmployeeAccount,
   requestEmployeePasswordReset,
   setEmployeeActiveAccount,
   supabase,
   toAppAuthUser,
-} from '../supabase';
+} from '@/lib/supabase/client';
 import { reportLoginFailure, trackTelemetry } from '../utils/telemetry';
 import { detachPushSubscription, syncPushSubscription } from '../utils/webPush';
 import {
@@ -265,8 +269,9 @@ function sanitizeEnum<T extends string>(value: string, allowed: readonly T[]): T
 }
 
 function loadStoredJson<T>(key: string, fallback: T): T {
+  if (typeof window === 'undefined') return fallback;
   try {
-    const raw = localStorage.getItem(key);
+    const raw = window.localStorage.getItem(key);
     if (!raw) return fallback;
     return JSON.parse(raw) as T;
   } catch {
@@ -275,8 +280,9 @@ function loadStoredJson<T>(key: string, fallback: T): T {
 }
 
 function saveStoredJson(key: string, value: unknown): void {
+  if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    window.localStorage.setItem(key, JSON.stringify(value));
   } catch {
     // ignore storage quota / privacy errors
   }
@@ -786,8 +792,9 @@ async function purgeMediaFile(value: string | undefined | null): Promise<void> {
 }
 
 function loadLocalPhotos(): Record<string, { in?: string; out?: string }> {
+  if (typeof window === 'undefined') return {};
   try {
-    const raw = sessionStorage.getItem(LOCAL_PHOTO_KEY);
+    const raw = window.sessionStorage.getItem(LOCAL_PHOTO_KEY);
     if (raw) return JSON.parse(raw) as Record<string, { in?: string; out?: string }>;
   } catch {
     // ignore storage errors
@@ -835,22 +842,22 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     loadLocalPhotos
   );
   const [wibNow, setWibNow] = useState(() => getWibComponents(new Date()));
-  // Tema tampilan global (terang/gelap) — tersimpan lintas sesi.
-  const [theme, setThemeState] = useState<ThemeMode>(loadStoredTheme);
-  // Tema Natal (salju & pohon Natal) — tersimpan lintas sesi.
-  const [christmasTheme, setChristmasThemeState] = useState<boolean>(loadStoredChristmasTheme);
-  // Latar Cosmic (kepadatan bintang) & opasitas lapis kaca kartu — tersimpan lintas sesi.
-  const [starDensity, setStarDensityState] = useState(() =>
-    loadStoredPercent(LOCAL_STAR_DENSITY_KEY, STAR_DENSITY_DEFAULT)
-  );
-  const [cardOpacity, setCardOpacityState] = useState(() =>
-    loadStoredPercent(LOCAL_CARD_OPACITY_KEY, CARD_OPACITY_DEFAULT)
-  );
-  const [glassBlur, setGlassBlurState] = useState(loadStoredGlassBlur);
-  // Kekuatan latar Cosmic (gradasi + bintang) — tersimpan lintas sesi.
-  const [bgStrength, setBgStrengthState] = useState(() =>
-    loadStoredPercent(LOCAL_BG_STRENGTH_KEY, BG_STRENGTH_DEFAULT)
-  );
+  const {
+    theme,
+    setTheme,
+    toggleTheme,
+    christmasTheme,
+    setChristmasTheme,
+    toggleChristmasTheme,
+    starDensity,
+    setStarDensity,
+    cardOpacity,
+    setCardOpacity,
+    glassBlur,
+    setGlassBlur,
+    bgStrength,
+    setBgStrength,
+  } = useTheme();
 
   // Divisi dikelola oleh HRD (mulai kosong hingga HRD menambahkannya)
   const [divisions, setDivisions] = useState<string[]>(() =>
@@ -981,83 +988,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  // Terapkan tema ke <html> (.dark untuk Night Mode) dan simpan agar bertahan setelah refresh.
-  useEffect(() => {
-    const root = document.documentElement;
-    root.classList.toggle('dark', theme === 'dark');
-    root.classList.remove('starlight');
-    root.style.colorScheme = theme === 'light' ? 'light' : 'dark';
-    try {
-      localStorage.setItem(LOCAL_THEME_KEY, theme);
-    } catch {
-      // Abaikan storage yang tidak tersedia.
-    }
-  }, [theme]);
-
-  // Terapkan class .christmas ke <html> dan simpan preferensi Tema Natal.
-  useEffect(() => {
-    document.documentElement.classList.toggle('christmas', christmasTheme);
-    try {
-      localStorage.setItem(LOCAL_CHRISTMAS_KEY, christmasTheme ? '1' : '0');
-    } catch {
-      // Abaikan storage yang tidak tersedia.
-    }
-  }, [christmasTheme]);
-
-  // Simpan pengaturan tampilan agar bertahan setelah refresh.
-  useEffect(() => {
-    try {
-      localStorage.setItem(LOCAL_STAR_DENSITY_KEY, String(starDensity));
-      localStorage.setItem(LOCAL_CARD_OPACITY_KEY, String(cardOpacity));
-      localStorage.setItem(LOCAL_BG_STRENGTH_KEY, String(bgStrength));
-      localStorage.setItem(LOCAL_GLASS_BLUR_KEY, String(glassBlur));
-    } catch {
-      // Abaikan storage yang tidak tersedia.
-    }
-  }, [starDensity, cardOpacity, bgStrength, glassBlur]);
-
-  // Opasitas lapis kaca kartu dipasang sebagai variabel di <html>; token
-  // --sbm-surface* (terang & gelap) mengalikannya, jadi kartu, panel, modal, dan
-  // baris zebra tabel ikut menyesuaikan tanpa kelas tambahan per elemen.
-  useEffect(() => {
-    document.documentElement.style.setProperty('--sbm-card-opacity', String(cardOpacity / 100));
-  }, [cardOpacity]);
-
-  // Kekuatan blur lapis kaca dipasang sebagai variabel di <html>; token
-  // backdrop-filter (kartu, panel, modal, navbar bawah) memakai variabel ini,
-  // jadi satu penggeser mengatur ketebalan kaca tanpa kelas tambahan.
-  useEffect(() => {
-    document.documentElement.style.setProperty('--sbm-glass-blur', `${glassBlur}px`);
-    // 0–1: dipakai lapisan kabut acrylic di atas langit (lihat index.css).
-    document.documentElement.style.setProperty('--sbm-frost-level', String(glassBlur / GLASS_BLUR_MAX));
-  }, [glassBlur]);
-
-  // Kekuatan latar dipasang sebagai variabel di <html>; aturan .sbm-starry-sky*
-  // memakai opasitas pembungkus langit, jadi gradasi + bintang + kanvas turun
-  // bersama dan yang tersisa hanya warna dasar halaman.
-  useEffect(() => {
-    document.documentElement.style.setProperty('--sbm-bg-strength', String(bgStrength / 100));
-  }, [bgStrength]);
-
-  const setTheme = useCallback((mode: ThemeMode) => setThemeState(mode), []);
-  const setStarDensity = useCallback((value: number) => {
-    setStarDensityState((prev) => clampPercent(value, prev));
-  }, []);
-  const setCardOpacity = useCallback((value: number) => {
-    setCardOpacityState((prev) => clampPercent(value, prev));
-  }, []);
-  const setGlassBlur = useCallback((value: number) => {
-    setGlassBlurState((prev) => clampGlassBlur(value, prev));
-  }, []);
-  const setBgStrength = useCallback((value: number) => {
-    setBgStrengthState((prev) => clampPercent(value, prev));
-  }, []);
-  const toggleTheme = useCallback(
-    () => setThemeState((prev) => (prev === 'light' ? 'dark' : 'light')),
-    []
-  );
-  const setChristmasTheme = useCallback((enabled: boolean) => setChristmasThemeState(enabled), []);
-  const toggleChristmasTheme = useCallback(() => setChristmasThemeState((prev) => !prev), []);
+  // Theme, starDensity, cardOpacity, glassBlur, bgStrength, and christmasTheme are managed by ThemeProvider.
 
   // Live WIB Clock
   useEffect(() => {
@@ -1077,12 +1008,12 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     if (oauthErr) {
       setAccountDisabledNotice(oauthErr);
     }
-    if (!supabase) {
+    const client = getSupabaseBrowserClient();
+    if (!client) {
       setAuthReady(true);
       return;
     }
     let mounted = true;
-    const client = supabase;
     void adoptImplicitSessionFromUrl()
       .then((callback) => {
         if (!mounted) return null;
@@ -7875,7 +7806,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         migrated: 0,
         skipped: 0,
         failed: 0,
-        error: 'VITE_R2_GATEWAY_URL belum dikonfigurasi.',
+        error: 'NEXT_PUBLIC_R2_GATEWAY_URL belum dikonfigurasi.',
       };
     }
 

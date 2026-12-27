@@ -67,13 +67,15 @@ const MIGRATIONS = [
 ];
 
 function readEnv() {
-  const file = path.join(ROOT, '.env');
-  if (!fs.existsSync(file)) return {};
   const out = {};
-  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
-    const match = /^([A-Z0-9_]+)=(.*)$/.exec(line.trim());
-    if (!match) continue;
-    out[match[1]] = match[2].trim().replace(/^"|"$/g, '');
+  for (const name of ['.env', '.env.local']) {
+    const file = path.join(ROOT, name);
+    if (!fs.existsSync(file)) continue;
+    for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+      const match = /^([A-Z0-9_]+)=(.*)$/.exec(line.trim());
+      if (!match) continue;
+      out[match[1]] = match[2].trim().replace(/^["']|["']$/g, '');
+    }
   }
   return out;
 }
@@ -84,8 +86,8 @@ function argValue(flag) {
 }
 
 const env = readEnv();
-const url = (argValue('--url') ?? env.VITE_SUPABASE_URL ?? '').replace(/\/+$/, '');
-const key = argValue('--key') ?? env.VITE_SUPABASE_ANON_KEY ?? '';
+const url = (argValue('--url') ?? env.NEXT_PUBLIC_SUPABASE_URL ?? env.VITE_SUPABASE_URL ?? '').replace(/\/+$/, '');
+const key = argValue('--key') ?? env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? env.VITE_SUPABASE_ANON_KEY ?? '';
 
 if (!url || !key) {
   console.error('URL/kunci tidak ditemukan. Isi .env atau pakai --url dan --key.');

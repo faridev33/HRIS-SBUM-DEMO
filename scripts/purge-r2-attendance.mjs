@@ -34,27 +34,34 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function readEnv() {
   const env = {};
-  let txt = '';
-  try {
-    txt = readFileSync(path.join(ROOT, '.env'), 'utf8');
-  } catch {
-    console.error('File .env tidak ditemukan di folder proyek.');
-    process.exit(1);
-  }
-  for (const line of txt.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const eq = trimmed.indexOf('=');
-    if (eq < 1) continue;
-    const key = trimmed.slice(0, eq).trim();
-    let value = trimmed.slice(eq + 1).trim();
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      value = value.slice(1, -1);
+  let found = false;
+  for (const name of ['.env', '.env.local']) {
+    let txt = '';
+    try {
+      txt = readFileSync(path.join(ROOT, name), 'utf8');
+      found = true;
+    } catch {
+      continue;
     }
-    env[key] = value;
+    for (const line of txt.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eq = trimmed.indexOf('=');
+      if (eq < 1) continue;
+      const key = trimmed.slice(0, eq).trim();
+      let value = trimmed.slice(eq + 1).trim();
+      if (
+        (value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"))
+      ) {
+        value = value.slice(1, -1);
+      }
+      env[key] = value;
+    }
+  }
+  if (!found) {
+    console.error('File .env / .env.local tidak ditemukan di folder proyek.');
+    process.exit(1);
   }
   return env;
 }
@@ -65,19 +72,19 @@ function arg(name) {
 }
 
 const ENV = readEnv();
-const SUPABASE_URL = (ENV.VITE_SUPABASE_URL ?? '').replace(/\/+$/, '');
-const ANON_KEY = ENV.VITE_SUPABASE_ANON_KEY ?? '';
-const GATEWAY_URL = (ENV.VITE_R2_GATEWAY_URL ?? '').replace(/\/+$/, '');
+const SUPABASE_URL = (ENV.NEXT_PUBLIC_SUPABASE_URL ?? ENV.VITE_SUPABASE_URL ?? '').replace(/\/+$/, '');
+const ANON_KEY = ENV.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? ENV.VITE_SUPABASE_ANON_KEY ?? '';
+const GATEWAY_URL = (ENV.NEXT_PUBLIC_R2_GATEWAY_URL ?? ENV.VITE_R2_GATEWAY_URL ?? '').replace(/\/+$/, '');
 const EMAIL = arg('email') ?? process.env.SBE_HRD_EMAIL ?? 'admin@demo.sbe.local';
 const PASSWORD = arg('password') ?? process.env.SBE_HRD_PASSWORD ?? 'DemoSbe2026!';
 const APPLY = process.argv.includes('--apply');
 
 if (!SUPABASE_URL || !ANON_KEY) {
-  console.error('.env belum memuat VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY.');
+  console.error('.env/.env.local belum memuat NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY.');
   process.exit(1);
 }
 if (!GATEWAY_URL) {
-  console.error('.env belum memuat VITE_R2_GATEWAY_URL (Worker R2 demo).');
+  console.error('.env/.env.local belum memuat NEXT_PUBLIC_R2_GATEWAY_URL (Worker R2 demo).');
   process.exit(1);
 }
 
